@@ -1,0 +1,8 @@
+<!--
+  Add this single line inside the existing <resources> tag in
+  android/app/src/main/res/values/colors.xml (Capacitor's generated
+  project already has this file with other entries in it -- don't
+  replace the file, just add this line alongside what's already
+  there).
+-->
+<color name="ic_launcher_background">#4DA3FF</color>

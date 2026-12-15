@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PixKul</title>
+
+    <!-- PWA support: lets "Add to Home Screen" launch full-screen with
+         no browser chrome (address bar/tabs), like a dedicated app,
+         with its own icon and name -- reuses the exact same React app
+         already built, nothing rebuilt for mobile specifically. -->
+    <link rel="icon" href="/favicon.ico" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#4da3ff" />
+
+    <!-- iOS still relies on these proprietary tags for full standalone
+         behavior in addition to the standard manifest.json above --
+         Safari's manifest support has historically been incomplete, so
+         both are needed for consistent behavior across iOS and Android. -->
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PixKul" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

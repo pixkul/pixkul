@@ -1,0 +1,18 @@
+{
+  "name": "pixkul-mobile",
+  "version": "0.1.0",
+  "description": "Companion Android app for PixKul: uploads photos/videos from a phone's own media library with GPS location intact, which a browser upload cannot do.",
+  "scripts": {
+    "sync": "npx cap sync android",
+    "open:android": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capacitor/ios": "^8.5.2",
+    "@capgo/capacitor-speech-recognition": "^8.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0"
+  }
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 9+ (API 28+) blocks plain HTTP traffic app-wide by default,
+  not just inside a WebView. This would silently block every upload
+  this app exists to do, since the PixKul server is deliberately
+  plain HTTP on the local network, with no HTTPS involved anywhere
+  in this project.
+
+  This does NOT scope cleartext to just private IP ranges, and it is
+  worth being explicit about why: Android's network security config
+  domain element only matches hostnames (exact match or suffix), not
+  CIDR ranges. "192.168.0.0/16" is not valid there. Since the actual
+  server address is whatever the user types into this app's own
+  Settings screen at runtime, there is no fixed hostname to scope to
+  in advance. cleartextTrafficPermitted="true" at the base-config
+  level (app wide) is the honest, standard way apps handle "must
+  reach an arbitrary, user configured local network address over
+  plain HTTP", the same pattern used by home automation and local
+  network utility apps generally, not a shortcut specific to this app.
+-->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

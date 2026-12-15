@@ -1,0 +1,2 @@
+# False positive: a localStorage key name ("pixkul_sent_v2"), not a secret.
+android/src/upload-job.js:generic-api-key:11

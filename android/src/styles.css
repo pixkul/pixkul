@@ -1,0 +1,797 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #0a0a0a;
+  color: #eee;
+  font-family: -apple-system, Roboto, sans-serif;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.hidden { display: none !important; }
+
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px; background: #000; border-bottom: 1px solid #262626;
+}
+.topbar h1 { font-size: 17px; margin: 0; }
+.icon-btn {
+  background: none; border: 1px solid #444; color: #eee; border-radius: 6px;
+  width: 36px; height: 36px; font-size: 16px; cursor: pointer;
+}
+
+/* Bottom nav replaces the old top tab bar -- persistent across every
+   screen now, not one special case, so #screenHost below is sized to
+   fit exactly between it and the header on every screen consistently,
+   using the actually-measured heights of both (rendered and checked
+   directly), not guessed pixel offsets. */
+.bottom-nav {
+  position: fixed; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: flex-end; justify-content: space-around;
+  background: #111; border-top: 0.5px solid #262626;
+  padding: 8px 0 calc(14px + env(safe-area-inset-bottom));
+}
+.nav-btn {
+  background: none; border: none; color: #888; display: flex; flex-direction: column;
+  align-items: center; gap: 2px; font-size: 9px; cursor: pointer; flex: 1;
+}
+.nav-btn.active { color: #4da3ff; }
+.nav-icon { font-size: 20px; font-style: normal; }
+.nav-btn-raised { position: relative; }
+.nav-btn-raised .nav-icon {
+  width: 46px; height: 46px; border-radius: 50%; background: #4da3ff; color: #fff;
+  display: flex; align-items: center; justify-content: center; margin-top: -20px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.4); font-size: 20px;
+}
+
+#screenHost {
+  position: fixed;
+  top: calc(65px + env(safe-area-inset-top));
+  /* Set from app.js via updateBottomNavHeight(), measuring .bottom-nav's
+     actual rendered height directly instead of guessing a fixed pixel
+     number -- the earlier hardcoded "61px + safe-area" guess was close
+     but not exact on every device, and the shortfall meant #screenHost's
+     own box quietly extended a few pixels UNDER the real nav bar. That
+     sliver looked harmless for most content, but Gallery's year-jump
+     panel puts a real tappable button there when scrolled to its last
+     entry -- the nav bar, painted on top as a later position:fixed
+     sibling, visually and functionally covered it (visible, but tapping
+     it hit the nav's "More" button underneath instead). The calc()
+     fallback here only matters for the brief instant before that JS
+     runs (or if it somehow doesn't) -- var() a browser can't resolve
+     yet still needs a real fallback value, not empty. */
+  bottom: var(--bottom-nav-height, calc(61px + env(safe-area-inset-bottom)));
+  left: 0; right: 0;
+  overflow: hidden;
+}
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; overflow-y: auto; }
+
+/* Gallery */
+.gallery-toolbar-row { padding: 10px 14px; }
+.gallery-toolbar-row-flex { display: flex; gap: 8px; align-items: center; }
+.gallery-search-input {
+  width: 100%; padding: 9px 12px; background: #1a1a1a; border: 1px solid #333;
+  border-radius: 20px; color: #eee; font-size: 14px;
+}
+.gallery-filter-row { display: flex; gap: 6px; padding: 0 14px 8px; flex-wrap: wrap; }
+.filter-chip {
+  background: #17324d; color: #6fb3f0; font-size: 12px; padding: 4px 10px;
+  border-radius: 14px; display: inline-flex; align-items: center; gap: 5px;
+}
+.chip-x { cursor: pointer; font-style: normal; font-size: 11px; }
+.person-logic-toggle {
+  background: #17324d; color: #6fb3f0; font-size: 12px; padding: 4px 10px;
+  border-radius: 14px; border: 1px solid #234;
+}
+.gallery-scroll-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+.gallery-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.gallery-year-sidebar-collapsed {
+  position: absolute; top: 8px; bottom: 8px; right: 3px; width: 5px;
+  background: #1c1c1c; border-radius: 3px; cursor: pointer;
+}
+.gallery-year-sidebar-collapsed::after {
+  content: ""; position: absolute; top: 8%; left: 0; width: 100%; height: 14%;
+  background: #4da3ff; border-radius: 3px;
+}
+.gallery-year-panel {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 96px;
+  background: #141414; border-left: 1px solid #262626;
+  display: flex; flex-direction: column; overflow-y: auto; z-index: 5;
+}
+.gallery-year-panel-item {
+  background: none; border: none; color: #ccc; font-size: 14px; width: 100%;
+  padding: 12px 0; border-bottom: 1px solid #222; cursor: pointer;
+}
+.gallery-year-panel-item.active { color: #4da3ff; font-weight: 600; }
+.gallery-year-panel-hint {
+  color: #666; font-size: 10px; text-align: center; padding: 10px 8px;
+}
+.gallery-month-heading { padding: 10px 14px 6px; color: #ccc; font-size: 13px; font-weight: 500; }
+.gallery-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 0 2px; }
+.gallery-thumb-cell { position: relative; aspect-ratio: 1; background: #1c1c1c; overflow: hidden; }
+.gallery-thumb-cell.selected { box-shadow: inset 0 0 0 3px #4da3ff; }
+.gallery-thumb-cell.selected .upload-thumb-check { background: #4da3ff; border-color: #4da3ff; color: #fff; }
+.gallery-thumb-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gallery-thumb-cell img.gallery-thumb-failed { background: #262626; }
+.gallery-thumb-inline-video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+.gallery-video-badge {
+  position: absolute; top: 3px; right: 3px; color: #fff; font-size: 10px;
+  background: rgba(0,0,0,0.5); border-radius: 3px; padding: 0 3px;
+}
+.gallery-thumb-tag {
+  position: absolute; bottom: 3px; left: 3px; right: 3px; color: #eee; font-size: 9px;
+  background: rgba(0,0,0,0.55); border-radius: 3px; padding: 1px 4px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+/* The real Slideshow feature's "pin" -- matches the reference desktop
+   frontend's own 📌 thumb-slideshow-start-btn, adapted for a touch/D-pad
+   app: desktop hides this until hover (`opacity:0` until `:hover`,
+   falling back to always-visible under `@media (hover: none)` for touch
+   devices already) -- this app has no hover state to hide behind at
+   all, on either phone or TV, so it's simply always visible instead of
+   porting a hover-only affordance that would never actually show. */
+.gallery-thumb-pin-btn {
+  position: absolute; top: 3px; left: 3px; background: rgba(0,0,0,0.55); color: #fff;
+  border: none; border-radius: 4px; font-size: 12px; width: 22px; height: 22px;
+  cursor: pointer; z-index: 3; padding: 0; line-height: 1;
+}
+.gallery-thumb-pin-btn-active { background: #4da3ff; }
+.gallery-thumb-cell-slideshow-start { outline: 3px solid #4da3ff; outline-offset: -3px; }
+
+/* Lightbox */
+.lightbox-overlay {
+  position: fixed; inset: 0; background: #000; z-index: 100;
+  display: flex; flex-direction: column;
+  padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+}
+.lightbox-topbar { display: flex; justify-content: space-between; padding: 10px 14px; }
+.lightbox-topbar button {
+  background: rgba(255,255,255,0.1); border: none; color: #fff; width: 36px; height: 36px;
+  border-radius: 50%; font-size: 15px;
+}
+.lightbox-media { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
+.lightbox-media-error { color: #999; font-size: 13px; text-align: center; padding: 0 30px; line-height: 1.5; }
+.lightbox-media-fallback-wrap { display: flex; flex-direction: column; align-items: center; max-height: 100%; }
+.lightbox-media-fallback-wrap img { max-width: 100%; max-height: 80vh; object-fit: contain; }
+.lightbox-media-fallback-note { color: #888; font-size: 11px; text-align: center; padding: 8px 20px 0; line-height: 1.4; }
+.lightbox-media img, .lightbox-media video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.lightbox-meta { padding: 10px 16px 20px; text-align: center; }
+.lightbox-date-row { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; color: #ccc; }
+.lightbox-date-edit-btn { background: none; border: 1px solid #444; color: #999; border-radius: 4px; font-size: 11px; padding: 2px 6px; }
+.lightbox-persons, .lightbox-location { font-size: 12px; color: #999; margin-top: 4px; }
+/* event name line in the lightbox and ✱ event chips. */
+.lightbox-event { font-size: 12px; color: #ffd27f; margin-top: 4px; text-align: center; overflow-wrap: anywhere; }
+.filter-chip.filter-chip-event { background: #4d3d17; color: #ffd27f; }
+.lightbox-open-original {
+  background: none; border: none; color: #6fb3f0; font-size: 12px;
+  padding: 4px 0; display: block; margin: 2px auto 0;
+}
+.lightbox-rescan-options {
+  background: #141414; border-radius: 8px; padding: 10px 12px; margin: 6px 0; text-align: left; font-size: 13px;
+}
+.lightbox-person-tag { color: #6fb3f0; cursor: pointer; }
+.lightbox-person-tag:not(:last-child)::after { content: ", "; color: #999; }
+
+/* Faces filmstrip -- matches the desktop web app's PhotoFacesPanel.jsx */
+#lightboxFacesHost { background: #0d0d0d; border-top: 1px solid #262626; border-bottom: 1px solid #262626; padding: 10px 0; flex-shrink: 0; }
+.filmstrip-label-row { padding: 0 14px 8px; }
+.filmstrip-label { font-size: 12px; color: #999; }
+.filmstrip-track { display: flex; gap: 8px; overflow-x: auto; padding: 0 14px; }
+.filmstrip-frame { flex: 0 0 auto; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer; }
+.filmstrip-frame.selected .face-thumb { outline: 2px solid #4da3ff; }
+.face-thumb { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: #1c1c1c; }
+.fs-name { font-size: 10px; color: #ccc; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-name.unnamed { color: #777; font-style: italic; }
+.fs-angles { font-size: 9px; color: #999; text-align: center; }
+.fs-edit-panel { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px 0; flex-wrap: wrap; }
+.face-thumb-sm { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; background: #1c1c1c; flex-shrink: 0; }
+.fs-edit-input-wrap { position: relative; flex: 1; min-width: 140px; }
+.fs-edit-input { width: 100%; padding: 8px 10px; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; color: #eee; font-size: 14px; }
+.fs-actions { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; padding: 8px 0 10px; }
+.lightbox-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,0.35);
+  border: none; color: #fff; font-size: 26px; width: 40px; height: 56px;
+}
+.lightbox-prev { left: 0; border-radius: 0 8px 8px 0; }
+.lightbox-next { right: 0; border-radius: 8px 0 0 8px; }
+
+/* Slideshow -- matches the reference desktop frontend's own
+   SlideshowView.jsx overlay exactly (colors/sizes adapted to this
+   app's own dark theme, not copy-pasted verbatim), including the
+   fade-out-then-swap transition (see advanceSlideshowSlide() in
+   gallery.js for why a freshly-rendered slide never needs its own
+   fade-IN animation, only the fade-OUT beforehand). */
+.slideshow-overlay {
+  position: fixed; inset: 0; z-index: 250; background: #000;
+  display: flex; align-items: center; justify-content: center; flex-direction: column;
+}
+.slideshow-loading { color: #999; font-size: 16px; }
+.slideshow-close-btn {
+  position: absolute; top: 16px; right: 16px; background: rgba(255,255,255,0.15);
+  color: #fff; border: none; border-radius: 50%; width: 36px; height: 36px;
+  cursor: pointer; font-size: 16px;
+}
+.slideshow-slide {
+  width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+  opacity: 1; transition: opacity 0.4s ease;
+}
+.slideshow-slide-faded { opacity: 0; }
+.slideshow-slide img, .slideshow-slide video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.slideshow-controls {
+  position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 12px; background: rgba(0,0,0,0.55); padding: 10px 16px; border-radius: 30px;
+}
+.slideshow-controls button {
+  background: none; border: none; color: #fff; font-size: 18px; cursor: pointer;
+  padding: 4px 10px; white-space: nowrap;
+}
+.slideshow-finished { color: #eee; text-align: center; }
+.slideshow-finished p { font-size: 18px; margin-bottom: 16px; }
+.slideshow-finished-actions { display: flex; gap: 12px; justify-content: center; }
+.slideshow-finished-actions button {
+  padding: 10px 20px; border: none; border-radius: 6px; cursor: pointer;
+  font-size: 14px; background: #4da3ff; color: #fff;
+}
+.slideshow-finished-actions button:last-child { background: #444; }
+/* No focus-override needed here the way family-tree nodes/badges and
+   the lightbox nav arrows needed one -- none of the slideshow's own
+   focusable elements (controls, the pin button, the close/finished
+   buttons) carry a base transform of their own, so the generic
+   `.tv-mode [data-tv-focusable]:focus` rule's outline+scale applies
+   cleanly with nothing to conflict with. */
+
+/* People */
+.people-segment-row { display: flex; gap: 8px; padding: 0 14px 10px; }
+.people-segment-btn {
+  flex: 1; background: #1a1a1a; border: 1px solid #333; color: #999;
+  border-radius: 16px; padding: 8px 10px; font-size: 12px;
+}
+.people-segment-btn.active { background: #17324d; border-color: #4da3ff; color: #6fb3f0; }
+.people-grid-host { padding-bottom: 12px; }
+.people-avatar-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 4px 14px;
+}
+.people-avatar-cell {
+  background: none; border: none; padding: 0; display: flex; flex-direction: column;
+  align-items: center; gap: 4px; cursor: pointer;
+}
+.people-avatar-circle {
+  width: 100%; aspect-ratio: 1; border-radius: 50%; background: #1c1c1c;
+  overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center;
+}
+.people-avatar-circle img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.people-avatar-placeholder { border: 2px dashed #444; background: #141414; }
+.people-avatar-initial { font-size: 18px; color: #888; }
+.people-avatar-name {
+  font-size: 11px; color: #ccc; text-align: center; max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+
+.people-edit-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 100;
+  display: flex; align-items: flex-end;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.people-edit-card {
+  width: 100%; max-height: 80vh; background: #141414;
+  border-top: 1px solid #262626; border-radius: 16px 16px 0 0; padding: 16px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.people-edit-header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-shrink: 0; }
+.people-edit-body { flex: 1; min-height: 0; overflow-y: auto; }
+.people-edit-avatar { width: 56px; height: 56px; flex-shrink: 0; }
+.people-tree-btn { margin-left: auto; }
+.people-edit-label { font-size: 12px; color: #9cc7e8; display: block; margin-bottom: 4px; }
+.people-name-input-wrap { position: relative; margin-bottom: 10px; }
+.people-name-input {
+  width: 100%; padding: 10px 12px; background: #1a1a1a; border: 1px solid #333;
+  border-radius: 8px; color: #eee; font-size: 15px;
+}
+.people-suggestions {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); background: #1e1e1e;
+  border: 1px solid #333; border-radius: 8px; z-index: 5; max-height: 160px; overflow-y: auto;
+  box-shadow: 0 6px 16px rgba(0,0,0,0.5);
+}
+.people-suggestion-item { padding: 9px 12px; font-size: 14px; color: #ddd; }
+.people-suggestion-hint { padding: 6px 12px; font-size: 11px; color: #888; border-bottom: 1px solid #2a2a2a; }
+.people-suggestion-item:not(:last-child) { border-bottom: 1px solid #2a2a2a; }
+.people-edit-divider { font-size: 12px; color: #888; margin: 16px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; }
+.people-relationship-list { display: flex; flex-direction: column; gap: 6px; }
+.people-relationship-empty { color: #777; font-size: 13px; }
+.people-relationship-row {
+  display: flex; align-items: center; justify-content: space-between; background: #1a1a1a;
+  border-radius: 8px; padding: 8px 10px; font-size: 13px; color: #ddd;
+}
+.people-relationship-remove { background: none; border: none; color: #999; font-size: 13px; padding: 2px 6px; }
+.people-add-relationship-row { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.people-select {
+  flex: 1; min-width: 110px; padding: 9px 8px; background: #1a1a1a; border: 1px solid #333;
+  border-radius: 8px; color: #eee; font-size: 13px;
+}
+
+.settings-row { display: flex; gap: 8px; }
+
+button {
+  padding: 8px 14px; border-radius: 6px; border: 1px solid #444;
+  background: #1b1b1b; color: #eee; font-size: 14px; cursor: pointer;
+}
+button.primary { background: #4da3ff; border-color: #4da3ff; color: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+.center-screen {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 40px 24px; gap: 16px; min-height: 60vh;
+}
+.center-screen p { color: #aaa; line-height: 1.5; }
+
+.toolbar-row {
+  display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+  border-bottom: 1px solid #262626; flex-wrap: wrap;
+}
+.checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+
+.status-text { padding: 6px 16px; font-size: 13px; color: #9cc7e8; }
+
+.media-list { list-style: none; margin: 0; padding: 0; }
+.media-item { border-bottom: 1px solid #1c1c1c; padding: 10px 16px; }
+.media-item .checkbox-row { align-items: flex-start; }
+.media-item .muted { color: #888; font-size: 12px; }
+.media-thumb {
+  width: 56px; height: 56px; border-radius: 6px; object-fit: cover;
+  background: #1c1c1c; flex-shrink: 0;
+}
+.media-thumb-loaded { background: none; }
+.places-tap-view { cursor: pointer; }
+
+/* Upload -- dense thumbnail-only grid with touch-drag-to-select
+   (replaced the original full-text-per-row list after real usability
+   feedback: selecting many files scattered through a long list was
+   tedious). Same cell shape as Gallery's own grid, for visual
+   consistency between the two thumbnail grids in this app. */
+.upload-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 0 2px; }
+.upload-thumb-cell { position: relative; aspect-ratio: 1; background: #1c1c1c; overflow: hidden; }
+.upload-thumb-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.upload-thumb-check {
+  position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%;
+  background: rgba(0,0,0,0.45); border: 1.5px solid rgba(255,255,255,0.8);
+  display: flex; align-items: center; justify-content: center; font-size: 11px; color: transparent;
+}
+.upload-thumb-cell.selected { box-shadow: inset 0 0 0 3px #4da3ff; }
+.upload-thumb-cell.selected .upload-thumb-check { background: #4da3ff; border-color: #4da3ff; color: #fff; }
+.upload-thumb-cell.already-uploaded img { opacity: 0.5; }
+.upload-already-uploaded-badge {
+  position: absolute; bottom: 4px; left: 4px; background: rgba(46,160,67,0.9); color: #fff;
+  font-size: 9px; font-weight: 600; padding: 2px 5px; border-radius: 8px; letter-spacing: 0.02em;
+}
+
+.upload-bar {
+  padding: 12px 16px; border-bottom: 1px solid #262626;
+  position: sticky; top: 0; z-index: 5; background: #0a0a0a;
+}
+.upload-bar button { width: 100%; padding: 12px; font-size: 15px; }
+
+.upload-progress { padding: 10px 16px; background: #14202b; border-top: 1px solid #234; }
+.progress-track { height: 6px; background: #223; border-radius: 3px; margin-top: 8px; overflow: hidden; }
+.progress-fill { height: 100%; background: #4da3ff; width: 0%; transition: width 0.2s; }
+
+/* Smart Query -- full-screen overlay off Gallery's toolbar */
+.smartquery-body { flex: 1; overflow-y: auto; padding: 12px 16px; }
+.smartquery-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.smartquery-results h4, .smartquery-results h5 { color: #ddd; font-weight: 500; }
+.smartquery-results h4 { font-size: 14px; margin: 4px 0 10px; }
+.smartquery-group { margin-bottom: 16px; }
+.smartquery-group-header { font-size: 13px; color: #6fb3f0; margin: 0 0 8px; }
+.smartquery-results-list { display: flex; flex-direction: column; gap: 8px; }
+.smartquery-result-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: #141414; border-radius: 8px; padding: 10px 12px;
+}
+.smartquery-result-title { font-size: 14px; color: #eee; }
+.smartquery-view-btn { flex-shrink: 0; font-size: 12px; padding: 6px 10px; }
+.smartquery-person-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.smartquery-person-card {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  background: #141414; border-radius: 10px; padding: 10px 6px;
+}
+.smartquery-person-card .people-avatar-circle { width: 52px; height: 52px; }
+.smartquery-person-name { font-size: 12px; color: #eee; text-align: center; }
+.smartquery-person-card .smartquery-view-btn { font-size: 11px; padding: 4px 8px; margin-top: 4px; }
+
+/* Memories */
+.memories-toolbar { padding: 10px 14px; }
+.memories-section { padding: 4px 14px 20px; }
+.memories-section-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.memories-section h3 { font-size: 14px; color: #ddd; margin: 0 0 8px; }
+.date-picker-row { display: flex; gap: 8px; align-items: center; padding: 4px 0 10px; flex-wrap: wrap; }
+.date-picker-row select { padding: 6px 8px; background: #1a1a1a; border: 1px solid #333; border-radius: 6px; color: #eee; }
+.memory-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.memory-card { background: #141414; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.memory-year-badge { font-size: 12px; color: #6fb3f0; font-weight: 600; }
+.memory-status { font-size: 11px; color: #888; text-align: center; }
+.memory-status.processing { color: #e8c15a; }
+.memory-status.failed { color: #e8776b; }
+/* A memory's own video has whatever aspect ratio its source photos/
+   clips happened to be exported at -- a plain `width:100%` with no
+   height/aspect-ratio constraint (the original version of this rule)
+   let each card's video render at its own genuinely different native
+   height, making the grid look uneven card to card. Same bug class
+   desktop's Memories tab independently had and fixed (a `width="260"`
+   with no height there); found and fixed here separately, since this
+   is a different rendering stack with its own CSS, not shared code. */
+.memory-video-frame {
+  width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 6px;
+  background: #000; display: flex; align-items: center; justify-content: center;
+}
+.memory-video-frame video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.memory-title { font-size: 11px; color: #999; text-align: center; }
+.memory-delete-btn { font-size: 11px; padding: 4px 8px; border-color: #7a2a22; color: #e8776b; }
+.memory-generate { padding-top: 8px; }
+/* Create From Search's live match preview -- shows which photos/videos
+   would actually be included before Generate is tapped, matching
+   desktop's own recent addition to Memories.jsx (mobile had no
+   equivalent at all until now). Small fixed tiles, same reasoning as
+   the Memory Configurator's own queue thumbnails elsewhere in this
+   file: a plain <img> with no size constraint would render at full
+   native resolution instead of a normal preview tile. */
+.memory-search-preview { margin-top: 6px; }
+/* Selectable tile grid -- used by both Create From Search's match list
+   and each On This Day year's candidate list. The grid scrolls inside a
+   bounded height (so a search matching thousands of files never makes
+   the page itself endless) while every match stays reachable by
+   scrolling it; tapping a tile toggles it in/out of the selection. */
+.memory-pick-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 4px; max-height: 300px; overflow-y: auto; padding: 2px 0; width: 100%;
+  overscroll-behavior: contain;
+}
+.memory-pick-tile { position: relative; aspect-ratio: 1; border-radius: 4px; overflow: hidden; background: #1c1c1c; cursor: pointer; }
+.memory-pick-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.memory-pick-check {
+  position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: rgba(0,0,0,0.45); border: 1.5px solid rgba(255,255,255,0.8);
+  display: flex; align-items: center; justify-content: center; font-size: 10px; color: transparent;
+}
+.memory-pick-tile.selected { box-shadow: inset 0 0 0 3px #4da3ff; }
+.memory-pick-tile.selected img { opacity: 0.75; }
+.memory-pick-tile.selected .memory-pick-check { background: #4da3ff; border-color: #4da3ff; color: #fff; }
+.memory-pick-video {
+  position: absolute; left: 3px; bottom: 3px; font-size: 10px; line-height: 1;
+  background: rgba(0,0,0,0.6); color: #fff; border-radius: 3px; padding: 2px 4px;
+}
+.memory-pick-hint { text-align: left; margin: 0 0 6px; width: 100%; }
+.memory-pick-counter strong { color: #6fb3f0; }
+.memory-pick-counter.over, .memory-pick-counter.over strong { color: #e8776b; }
+.memory-pick-counter.flash strong { color: #e8c15a; }
+.memory-pick-more { text-align: center; margin: 4px 0 0; }
+/* An On This Day year with photos to pick spans both columns of the
+   2-up memory-grid: a half-width card is too cramped to browse tiles. */
+.memory-card-wide { grid-column: 1 / -1; align-items: stretch; }
+.memory-card-wide .memory-year-badge, .memory-card-wide .memory-title { text-align: center; }
+.memory-retry-btn { font-size: 11px; padding: 4px 8px; }
+.memory-configurator-queue { display: flex; gap: 10px; overflow-x: auto; padding: 6px 0; }
+.memory-configurator-item { position: relative; width: 84px; flex-shrink: 0; display: flex; flex-direction: column; gap: 4px; }
+.memory-configurator-item img { width: 84px; height: 84px; object-fit: cover; border-radius: 8px; background: #1c1c1c; }
+.memory-configurator-remove-btn {
+  position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%;
+  background: rgba(0,0,0,0.6); border: none; color: #fff; font-size: 11px; padding: 0;
+}
+.memory-configurator-effect-select { font-size: 10px; padding: 3px; background: #1a1a1a; border: 1px solid #333; border-radius: 5px; color: #eee; width: 84px; }
+.memory-configurator-settings { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; }
+.memory-configurator-title-input, .memory-configurator-music-select {
+  padding: 9px; background: #1a1a1a; border: 1px solid #333; border-radius: 6px; color: #eee; font-size: 14px;
+}
+
+/* Places -- the segmented control, edit-card/lightbox overlays, and
+   input+suggestions widgets above are screen-agnostic despite their
+   "people-"/"gallery-"/"media-" class prefixes, so this screen reuses
+   them directly rather than duplicating equivalent CSS under a new
+   name. Only what's genuinely new to Places is defined here. */
+.places-view-fill { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* isolation:isolate is the actual fix for the search dropdown getting
+   covered by the map -- the earlier z-index:20 given to the search
+   toolbar (see the note on that fix elsewhere in this project) solved
+   the original tie against the plain, unstacked map <div>, but
+   Leaflet's own vendored CSS sets much higher raw z-index values on
+   its internal panes (.leaflet-marker-pane: 600, .leaflet-tooltip-pane:
+   650, .leaflet-popup-pane: 700, its zoom control: 1000). Without this,
+   nothing scopes those values to the map itself: .leaflet-container is
+   only position:relative with no z-index of its own, which does NOT
+   establish a new stacking context by itself, so those high z-indexes
+   compare directly against the toolbar's z-index:20 in the page's
+   outer stacking context and can win whenever a pin/tooltip/popup
+   happens to render underneath where the dropdown extends -- exactly
+   what was reported (the suggestion list blocked by the map while
+   typing an @/# token). isolation:isolate forces every z-index inside
+   this element to be resolved only against each other, never escaping
+   to compare against anything outside it -- so the toolbar's z-index:20
+   now reliably wins regardless of whatever Leaflet does internally. */
+.places-map-host { flex: 1; min-height: 0; position: relative; isolation: isolate; }
+.places-pin-dot { width: 14px; height: 14px; border-radius: 50%; }
+.places-pin-precise { background: #4da3ff; border: 2px solid #dff; box-shadow: 0 0 0 1px rgba(0,0,0,0.4); }
+.places-pin-approx { background: transparent; border: 2px dashed #999; }
+.places-sheet-thumb-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.places-list { flex: 1; }
+.places-row-checkbox { display: none; margin-top: 4px; }
+.places-list.places-select-mode .places-row-checkbox { display: block; }
+.places-bulk-bar { display: flex; gap: 8px; padding: 0 16px 8px; align-items: flex-start; }
+
+.muted { color: #888; font-size: 12px; }
+
+/* More -- grid of Family Tree / Duplicates / Configuration tiles */
+.more-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; padding: 16px; }
+.more-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  background: #1a1a1a; border: 1px solid #333; border-radius: 12px; padding: 26px 12px; font-size: 13px;
+}
+.more-tile-icon { font-size: 28px; font-style: normal; }
+
+/* Duplicates */
+.duplicates-stack { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; min-height: 0; }
+.duplicate-card {
+  width: 100%; max-width: 360px; background: #141414; border: 1px solid #262626;
+  border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
+}
+.duplicate-card-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.duplicate-card-compare-col { display: flex; flex-direction: column; gap: 4px; align-items: center; padding: 6px 4px 0; }
+.duplicate-card-compare-col img { width: 100%; aspect-ratio: 1; object-fit: cover; background: #1c1c1c; border-radius: 6px; }
+.duplicate-card-compare-col .muted { font-size: 11px; text-align: center; }
+.duplicate-card-info { padding: 10px 14px; }
+.duplicate-card-reason { font-size: 14px; color: #eee; margin-bottom: 4px; }
+.duplicate-card-actions { padding: 0 14px 14px; }
+.duplicate-keep-btn { flex: 1; }
+.duplicate-delete-btn { flex: 1; border-color: #7a2a22; color: #e8776b; }
+.duplicates-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.duplicates-compare-col { display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.duplicates-compare-col img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: #1c1c1c; }
+/* Tap-to-view: same image, just a visual affordance that it opens
+   full-size (see duplicates.js's openFullPhotoViewer) -- distinct from
+   tapping elsewhere on the card/overlay, which expands/stays on the
+   compare view instead. */
+.duplicate-tap-view { cursor: pointer; }
+.duplicate-meta-line { font-size: 11px; color: #999; text-align: center; }
+
+/* Configuration -- grouped iOS/Android-style settings list */
+.config-group { margin: 4px 0 18px; }
+.config-group-title { font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 0.04em; padding: 0 16px 6px; }
+.config-list { background: #141414; border-radius: 10px; margin: 0 12px; overflow: hidden; }
+.config-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #222; }
+.config-row:last-child { border-bottom: none; }
+.config-row-label { font-size: 14px; color: #eee; }
+.config-row-sub { font-size: 12px; color: #888; margin-top: 2px; }
+.toggle-switch { position: relative; width: 44px; height: 26px; flex-shrink: 0; display: inline-block; }
+.toggle-switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; cursor: pointer; z-index: 1; }
+.toggle-switch .toggle-track { position: absolute; inset: 0; background: #333; border-radius: 13px; transition: background 0.15s; }
+.toggle-switch .toggle-thumb {
+  position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; background: #fff;
+  border-radius: 50%; transition: transform 0.15s;
+}
+.toggle-switch input:checked + .toggle-track { background: #4da3ff; }
+.toggle-switch input:checked ~ .toggle-thumb { transform: translateX(18px); }
+
+/* Family Tree -- tap-to-recenter radial layout */
+.family-tree-canvas-wrap { flex: 1; overflow: auto; position: relative; min-height: 0; }
+.family-tree-canvas { position: relative; }
+.family-tree-svg-layer { position: absolute; top: 0; left: 0; pointer-events: none; }
+.family-tree-node {
+  position: absolute; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  width: 76px; transform: translate(-50%, -50%); cursor: pointer; background: none; border: none;
+}
+.family-tree-node .people-avatar-circle { width: 56px; height: 56px; margin: 0 auto; }
+.family-tree-node-self .people-avatar-circle { width: 68px; height: 68px; }
+.family-tree-node-name {
+  font-size: 11px; color: #ccc; text-align: center; max-width: 76px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.family-tree-role-parent .people-avatar-circle { box-shadow: 0 0 0 3px #caa25c; }
+.family-tree-role-sibling .people-avatar-circle { box-shadow: 0 0 0 3px #3fbfb0; }
+.family-tree-role-self .people-avatar-circle, .family-tree-role-spouse .people-avatar-circle { box-shadow: 0 0 0 3px #4da3ff; }
+.family-tree-role-child .people-avatar-circle { box-shadow: 0 0 0 3px #5fbf5f; }
+.family-tree-badge {
+  position: absolute; transform: translate(-50%, -50%); width: 26px; height: 26px; border-radius: 50%;
+  background: #1e1e1e; border: 2px solid #0a0a0a; font-size: 12px; color: #eee;
+  display: flex; align-items: center; justify-content: center; padding: 0; z-index: 2;
+}
+.family-tree-badge-count {
+  position: absolute; bottom: -4px; right: -4px; background: #4da3ff; color: #fff; font-size: 8px;
+  border-radius: 8px; padding: 0 3px; min-width: 12px; text-align: center; line-height: 1.3;
+}
+.marriage-ring-icon {
+  position: absolute; transform: translate(-50%, -50%); font-size: 15px; line-height: 1;
+  pointer-events: none; background: #0a0a0a; border-radius: 50%; padding: 2px;
+}
+
+/* ==================================================================
+   Android TV mode -- applied to <body> by tv-nav.js once
+   UiModeManager.getCurrentModeType() (via the native TvMode plugin)
+   confirms this is genuinely running on a television, not guessed
+   from screen size or touch support. Scoped specifically to Gallery,
+   Family Tree, and voice search, per the same scope this variant was
+   built to -- Upload/Duplicates/Configuration/Memories have no
+   TV-specific styling here at all, deliberately (out of scope for
+   now, not merely unstyled by omission).
+   ================================================================== */
+
+/* Phone's 5-tab bar swapped out entirely for a genuinely different,
+   D-pad-sized 2-item bar, matching Google's own guidance that a TV
+   experience should render differently rather than reuse the phone's
+   touch layout with focus rings bolted on. */
+.tv-mode .bottom-nav { display: none; }
+.tv-nav { display: none; }
+.tv-mode .tv-nav {
+  display: flex; position: fixed; left: 0; right: 0; bottom: 0;
+  background: #111; border-top: 0.5px solid #262626;
+  padding: 18px 0 calc(18px + env(safe-area-inset-bottom));
+  justify-content: center; gap: 48px;
+}
+.tv-nav-btn {
+  flex: 0 0 auto; font-size: 16px; padding: 10px 28px; border-radius: 10px;
+}
+.tv-nav-btn .nav-icon { font-size: 30px; }
+
+/* Gallery's @/# token search box itself IS wanted on TV (requested
+   directly: "I should be able to search by @ or # token like in
+   Mobile") -- typing still works via the system's own on-screen
+   keyboard when the field is focused on a real TV, a standard Android
+   TV interaction, not something this app has to build itself. Smart
+   Query, multi-select, Bin, and the mic icon all stay hidden -- each is
+   either a touch/keyboard-only workflow with no sane D-pad equivalent,
+   or out of the TV variant's scope entirely. Hiding by this shared
+   class (rather than the whole .gallery-toolbar-row, which also holds
+   the search input) leaves the search box as the row's only visible
+   child (plus whichever other icons, like Refresh, have been un-hidden
+   below).
+   Voice itself (an in-app 🎤 tile, plus its own toolbar row/banner
+   iterations before that) was built, then deliberately REMOVED from TV
+   entirely on direct instruction ("the remote's microphone is enough
+   for the search") -- despite this app's own confirmed finding
+   (CLAUDE.md's TV variant section, item 4) that a TV remote's dedicated
+   mic button is hard-blocked at the OS level from ever reaching a
+   sideloaded app like this one, and so cannot actually drive search
+   inside PixKul the way this instruction assumes. Flagged directly
+   before removing it; the explicit decision was to remove it anyway. */
+.tv-mode #screen-gallery .gallery-toolbar-icon-phone-only { display: none; }
+/* Requested directly after live TV testing: Refresh (see gallery.js --
+   the only other toolbar icon un-hidden from
+   .gallery-toolbar-icon-phone-only so far) sized up from its phone-only
+   36x36px default so it reads clearly from a couch, not a tiny
+   phone-sized square. */
+.tv-mode #screen-gallery .gallery-toolbar-row .icon-btn:not(.gallery-toolbar-icon-phone-only) {
+  width: 48px; height: 48px; font-size: 20px;
+}
+
+/* Real bug reported after live TV testing: Gallery's grid used the
+   exact same fixed 4-column layout as phone
+   (grid-template-columns: repeat(4, 1fr)) -- on a phone's ~360-400px
+   width that's a normal dense photo grid, but on a ~1920px TV screen
+   the same 4 columns means each cell renders around 480px square, so
+   only a handful of huge thumbnails are visible at once and the grid
+   reads as a single oversized horizontally-scrollable strip rather
+   than the multi-row overview mobile actually has. More columns (not
+   a different layout mechanism) is what actually replicates mobile's
+   own dense-grid look at TV's much wider viewport. */
+.tv-mode .gallery-grid { grid-template-columns: repeat(6, 1fr); gap: 4px; }
+
+/* Memories replaced Family Tree as the TV nav bar's second tab
+   (requested directly: "most users will do the navigation on gallery
+   and play the memory") -- ported from the phone screen as-is, with
+   one deliberate omission: the Memory Configurator ("without memory
+   configurator option in TV"), which only makes sense fed from
+   Gallery's own multi-select mode -- itself already hidden on TV as a
+   touch-only workflow (.gallery-toolbar-icon-phone-only above), so the
+   Configurator was already unreachable through normal D-pad navigation
+   even before this; hiding its toolbar entry point too avoids leaving
+   a dead-looking button that would otherwise jump into an entirely
+   unstyled, non-D-pad-navigable Gallery select mode. */
+.tv-mode .memories-toolbar { display: none; }
+/* Same reasoning as Gallery's own grid above -- phone's fixed 2-column
+   memory-grid would render each card at roughly half the TV's width,
+   showing only one row of two oversized cards at a time instead of a
+   real overview. */
+.tv-mode .memory-grid { grid-template-columns: repeat(4, 1fr); }
+.tv-mode .memory-pick-grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); max-height: 420px; }
+
+/* One clear, high-contrast focus state for every D-pad-navigable
+   element (tv-nav.js's own moveFocus() only ever moves real DOM focus
+   between elements carrying this same [data-tv-focusable] attribute,
+   so a single rule here covers Gallery's grid, Family Tree's nodes,
+   the TV nav bar, and the voice tile alike). Visible from a couch, not
+   just a thin 1px web-default outline -- a thick offset ring plus a
+   slight scale-up, the same "clearly the selected tile" language
+   every real TV launcher/app uses. */
+.tv-mode [data-tv-focusable]:focus {
+  outline: 4px solid #4da3ff;
+  outline-offset: 3px;
+  transform: scale(1.06);
+  z-index: 3;
+}
+.tv-mode .gallery-thumb-cell:focus { transform: scale(1.08); }
+/* .family-tree-node's own base rule already sets transform:
+   translate(-50%, -50%) to center itself on its absolutely-positioned
+   left/top coordinates -- the generic focus rule's transform: scale(...)
+   above would otherwise silently REPLACE that (CSS transform doesn't
+   combine across separate rules), snapping a focused node to a wrong
+   position offset by half its own size. This override combines both
+   in one declaration instead of just adding a scale. */
+.tv-mode .family-tree-node:focus {
+  transform: translate(-50%, -50%) scale(1.12);
+}
+.tv-mode .family-tree-node:focus .people-avatar-circle {
+  box-shadow: 0 0 0 4px #4da3ff, 0 0 0 8px rgba(77, 163, 255, 0.4);
+}
+/* Same base-transform conflict as .family-tree-node above --
+   .family-tree-badge also centers itself with translate(-50%, -50%)
+   on its own absolute left/top position. */
+.tv-mode .family-tree-badge:focus {
+  transform: translate(-50%, -50%) scale(1.2);
+}
+/* Same base-transform conflict again -- .lightbox-nav's own base rule
+   sets transform: translateY(-50%) to vertically center the prev/next
+   arrows against the lightbox's own edges. */
+.tv-mode .lightbox-nav:focus {
+  transform: translateY(-50%) scale(1.15);
+}
+/* On TV, tapping a photo's person tag (or the faces filmstrip's "View
+   person" link) jumps straight to Family Tree instead of the Person
+   card the phone path uses (see navigateToPersonFromPhoto() in
+   gallery.js -- TV has no People screen to land on at all). A 🌳
+   prefix makes that destination obvious at a glance from a couch,
+   without needing to already know this TV-specific shortcut exists;
+   phone's own markup/behavior is untouched. */
+.tv-mode .lightbox-person-tag::before,
+.tv-mode .fs-view-person::before {
+  content: "🌳 ";
+}
+
+/* Android parity with desktop.
+   Select bar (one select mode for bulk edit + Memories), undo snackbar,
+   "preparing video" note, People clusters. */
+.gallery-select-bar { flex-direction: column; align-items: stretch; gap: 6px; padding-top: 6px; }
+.gallery-select-head { display: flex; gap: 8px; align-items: center; }
+.gallery-select-head strong { flex: 1; }
+.gallery-select-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.gallery-select-actions button { padding: 8px 4px; font-size: 13px; }
+.gallery-undo-snackbar { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 150; display: flex; gap: 10px; align-items: center; background: #222; border: 1px solid #444; border-radius: 8px; padding: 8px 12px; color: #eee; }
+.video-preparing-note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.75); color: #eee; padding: 8px 12px; border-radius: 6px; font-size: 14px; z-index: 2; text-align: center; }
+.lightbox-media, .slideshow-slide { position: relative; }
+.people-cluster-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 16px; }
+.people-cluster-toolbar select { background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 5px; }
+.people-cluster-chip { background: transparent; color: #ccc; border: 1px solid #444; border-radius: 14px; padding: 4px 10px; font-size: 12px; }
+.people-cluster-chip.active { background: #2c7fd6; border-color: #2c7fd6; color: #fff; }
+.people-cluster-heading { padding: 8px 16px 2px; font-size: 13px; color: #ccc; display: flex; align-items: center; gap: 6px; }
+.people-cluster-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.cluster-me { background: #4da3ff; } .cluster-blood { background: #5cc48a; } .cluster-marriage { background: #4fc3c9; }
+.cluster-former { background: #9aa0a6; } .cluster-relative { background: #f0ad4e; } .cluster-friend { background: #6ea8fe; } .cluster-none { background: #5b616b; }
+.people-avatar-ghost { opacity: 0.4; }
+.people-cluster-badge { display: inline-block; font-size: 11px; border-radius: 8px; padding: 1px 6px; margin: 2px 2px 0 0; background: #333; color: #ddd; }
+.marriage-ex-mark { position: absolute; transform: translate(-50%, -50%); color: #e8e8ea; font-weight: 700; font-size: 14px; letter-spacing: 0; text-shadow: 0 0 3px #000; pointer-events: none; }
+.gallery-no-location-toggle { background: transparent; border: 1px dashed #555; }
+
+/* shared upload job (Send new / Send again, Pause / Cancel, status line, first-run question). */
+.upload-bar-split { display: flex; gap: 8px; }
+.upload-bar-split button { flex: 1; }
+.upload-auto-state { padding: 2px 16px 6px; font-size: 12px; opacity: 0.85; }
+.upload-job-controls { display: flex; gap: 8px; margin-top: 10px; }
+.upload-job-controls button { flex: 1; padding: 10px; }
+.upload-status-line {
+  position: fixed; left: 12px; right: 12px; bottom: calc(var(--bottom-nav-height, 64px) + 8px);
+  z-index: 60; padding: 9px 14px; border-radius: 18px; border: 1px solid #2f6f9f;
+  background: #14202b; color: #dfe8f1; font-size: 13px; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+body.tv-mode .upload-status-line { display: none; }
+.auto-upload-prompt {
+  position: fixed; inset: 0; z-index: 210; background: rgba(0, 0, 0, 0.72);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.auto-upload-card {
+  width: 100%; max-width: 420px; background: #1b2530; border-radius: 12px; padding: 20px;
+  color: #e6edf3; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.auto-upload-card h3 { margin: 0 0 8px; font-size: 18px; }
+.auto-upload-card p { margin: 0 0 14px; font-size: 14px; line-height: 1.45; opacity: 0.9; }
+.auto-upload-card button { width: 100%; padding: 12px; margin-top: 10px; font-size: 15px; }
+.auto-upload-from { margin-top: 14px; padding-top: 12px; border-top: 1px solid #2a3846; }
+.auto-upload-from label { display: block; font-size: 13px; margin-bottom: 6px; opacity: 0.85; }
+.auto-upload-from input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 15px; }
+
+.upload-bar.upload-bar-split { position: static; border-bottom: none; padding-bottom: 0; }
+.upload-bar.upload-bar-split button { width: auto; }

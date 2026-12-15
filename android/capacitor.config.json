@@ -1,0 +1,11 @@
+{
+  "appId": "com.pixkul.uploader",
+  "appName": "PixKul",
+  "webDir": "src",
+  "server": {
+    "androidScheme": "http"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

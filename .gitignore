@@ -1,0 +1,66 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Node / frontend build output
+frontend/node_modules/
+backend/static/*
+!backend/static/.gitkeep
+
+# Runtime data -- your actual photo library, database, thumbnails, etc.
+# This is intentionally excluded from version control.
+data/input/*
+!data/input/.gitkeep
+data/db/*
+!data/db/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+
+# Debug mode flag file (see backend/debug_logger.py) -- a local
+# on/off switch, not something to track in version control
+DEBUG_MODE
+data/repository/*
+!data/repository/.gitkeep
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Per-machine assistant/tool settings (never commit)
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# Evidence and backups kept near the working copy
+evidence/
+*.bundle
+
+# Android app build output and local files
+android/node_modules/
+android/android/app/build/
+android/android/build/
+android/android/.gradle/
+android/android/local.properties
+.gradle/
+
+# Release binaries go to GitHub Releases, never into the repository
+*.apk
+*.aab
+*.exe
+*.dmg
+PixKulInstaller-Mac-*.zip
+
+# Signing keys and secrets (never commit)
+*.keystore
+*.jks
+key.properties
+keystore.properties
+.env
+.env.*
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3

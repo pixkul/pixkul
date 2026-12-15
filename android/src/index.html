@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="viewport-fit=cover, width=device-width, initial-scale=1, user-scalable=no" />
+  <title>PixKul</title>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="vendor/leaflet.markercluster/MarkerCluster.css" />
+  <link rel="stylesheet" href="vendor/leaflet.markercluster/MarkerCluster.Default.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex; align-items:center; gap:8px;">
+      <button id="navBackBtn" class="icon-btn hidden" title="Back" data-tv-focusable tabindex="0">←</button>
+      <h1 id="screenTitle">Gallery</h1>
+    </div>
+    <button id="settingsBtn" class="icon-btn" title="Server settings" data-tv-focusable tabindex="0">⚙</button>
+  </header>
+
+  <!-- Settings is global app infrastructure, not one of the TV variant's
+       three scoped features (Gallery/Family Tree/voice search) -- but
+       it's the only way to enter a server URL, so it must still be
+       D-pad-reachable, unlike the deliberately out-of-scope Upload/
+       Duplicates/Configuration/Memories screens. Real bug found via a
+       user's own physical TV test: none of these elements originally
+       carried data-tv-focusable, so tv-nav.js's D-pad navigation never
+       included the gear icon (or anything inside this panel) in its
+       focus set at all -- reachable by touch, completely unreachable
+       by a remote with no way to first set the server address. -->
+  <div id="settingsPanel" class="people-edit-overlay hidden">
+    <div class="people-edit-card">
+      <div class="people-edit-header">
+        <div style="flex:1;"><strong>Server settings</strong></div>
+        <button id="settingsCloseBtn" class="icon-btn" title="Close" data-tv-focusable tabindex="0">✕</button>
+      </div>
+      <div class="people-edit-body">
+        <label for="serverUrlInput" class="people-edit-label">PixKul server address</label>
+        <input id="serverUrlInput" type="text" class="people-name-input" placeholder="http://192.168.1.86:8000 or http://mycomputer.local:8000" data-tv-focusable tabindex="0" />
+        <div class="settings-row" style="margin-top:10px;">
+          <button id="testConnectionBtn" data-tv-focusable tabindex="0">Test Connection</button>
+          <button id="saveSettingsBtn" class="primary" data-tv-focusable tabindex="0">Save</button>
+        </div>
+        <div id="settingsStatus" class="status-text"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="noServerScreen" class="center-screen hidden">
+    <p>Set your PixKul server address first.</p>
+    <button id="goToSettingsBtn" class="primary" data-tv-focusable tabindex="0">Open Settings</button>
+  </div>
+
+  <main id="screenHost">
+    <div id="screen-gallery" class="screen hidden"></div>
+    <div id="screen-people" class="screen hidden"></div>
+    <div id="screen-places" class="screen hidden"></div>
+    <div id="screen-more" class="screen hidden"></div>
+    <!-- TV-only top-level destinations: Family Tree and Memories both
+         live inside the phone's own More grid (see more.js) rather
+         than the bottom nav -- but each also needs a direct top-level
+         container here, unused (stays hidden) in phone mode, for the
+         TV variant's own screen-switching to render into.
+         Duplicates/Configuration remain genuinely out of scope for TV.
+
+         Family Tree no longer has its own #tvNav tab (replaced by
+         Memories below, per direct instruction -- most TV users
+         browse Gallery and play a Memory, not build a family tree) --
+         but it stays reachable via a photo's own 🌳 person-tag tap
+         (navigateToPersonFromPhoto() in gallery.js), which still needs
+         this container to render into even without a nav button of
+         its own. -->
+    <div id="screen-familytree" class="screen hidden"></div>
+    <div id="screen-memories" class="screen hidden"></div>
+
+    <!-- Upload screen: the app's original, already-working feature --
+         markup unchanged from before, just now living inside the new
+         5-tab shell instead of being the only thing this app did. -->
+    <div id="screen-upload" class="screen hidden">
+      <div id="permissionScreen" class="center-screen hidden">
+        <p>PixKul needs permission to read your photos and videos,
+           including their location data, so uploads keep their original
+           GPS information intact.</p>
+        <button id="grantPermissionBtn" class="primary">Grant Permission</button>
+      </div>
+
+      <div id="uploadMainScreen" class="hidden">
+        <div class="toolbar-row">
+          <label class="checkbox-row">
+            <input type="checkbox" id="selectAllCheckbox" />
+            Select all
+          </label>
+          <button id="selectNewBtn">Select new since last upload</button>
+          <button id="refreshBtn" class="icon-btn" title="Refresh list">↻</button>
+        </div>
+        <!-- Send new / Send again use the shared upload job; Upload Selected stays for hand-picked files. -->
+        <div class="upload-bar upload-bar-split">
+          <button id="sendNewBtn" class="primary">Send new</button>
+          <button id="sendAgainBtn">Send again</button>
+        </div>
+        <div class="upload-bar">
+          <button id="uploadBtn" class="primary" disabled>Upload Selected (0)</button>
+        </div>
+        <div id="uploadAutoState" class="status-text upload-auto-state"></div>
+        <div id="uploadProgress" class="upload-progress hidden">
+          <div id="uploadProgressText"></div>
+          <div class="progress-track"><div id="uploadProgressFill" class="progress-fill"></div></div>
+          <!-- job controls -->
+          <div class="upload-job-controls">
+            <button id="uploadPauseBtn">Pause</button>
+            <button id="uploadCancelBtn">Cancel</button>
+          </div>
+        </div>
+        <div id="mediaCount" class="status-text"></div>
+        <div id="mediaList" class="upload-grid"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- shown above the bottom nav while an upload job runs and another screen is open; tap opens Upload. -->
+  <button id="uploadStatusLine" class="upload-status-line hidden" type="button"></button>
+
+  <!-- one-time question when automatic upload is first switched on. -->
+  <div id="autoUploadPrompt" class="auto-upload-prompt hidden" role="dialog" aria-modal="true">
+    <div class="auto-upload-card">
+      <h3>Automatic upload is on</h3>
+      <p id="autoUploadPromptText"></p>
+      <button id="autoUploadAllBtn" class="primary"></button>
+      <div class="auto-upload-from">
+        <label for="autoUploadFromDate">Only photos and videos from</label>
+        <input id="autoUploadFromDate" type="date" />
+        <button id="autoUploadFromBtn">Send from this date</button>
+      </div>
+      <button id="autoUploadNotNowBtn">Not now (send only new ones from today)</button>
+    </div>
+  </div>
+
+  <nav class="bottom-nav">
+    <button id="navGallery" class="nav-btn active" data-screen="gallery">
+      <i class="nav-icon">🖼️</i><span>Gallery</span>
+    </button>
+    <button id="navPeople" class="nav-btn" data-screen="people">
+      <i class="nav-icon">👥</i><span>People</span>
+    </button>
+    <button id="navUpload" class="nav-btn nav-btn-raised" data-screen="upload">
+      <i class="nav-icon">📤</i>
+    </button>
+    <button id="navPlaces" class="nav-btn" data-screen="places">
+      <i class="nav-icon">📍</i><span>Places</span>
+    </button>
+    <button id="navMore" class="nav-btn" data-screen="more">
+      <i class="nav-icon">☰</i><span>More</span>
+    </button>
+  </nav>
+
+  <!-- Shown only in TV mode (tv-nav.js toggles the tv-mode class on
+       body; styles.css hides .bottom-nav and shows this instead under
+       that class) -- a genuinely different, D-pad-sized navigation
+       bar for the TV's reduced scope (Gallery, Memories), not the
+       phone's 5-tab bar with focus rings bolted on. Its buttons reuse
+       the existing .nav-btn class and data-screen attribute, so
+       app.js's own existing "wire up every .nav-btn" click-handler
+       loop and switchToScreen() router already handle these with no
+       extra code -- these are just two more elements matching a
+       selector/attribute pattern that already existed.
+
+       Memories replaced Family Tree here directly on request ("most
+       users will do the navigation on gallery and play the memory") --
+       Family Tree itself wasn't removed from TV entirely, just demoted
+       from having its own tab; it's still reachable via a photo's own
+       🌳 person-tag tap (see the #screen-familytree comment above). -->
+  <nav id="tvNav" class="tv-nav hidden">
+    <button class="nav-btn tv-nav-btn" data-screen="gallery" data-tv-focusable tabindex="0">
+      <i class="nav-icon">🖼️</i><span>Gallery</span>
+    </button>
+    <button class="nav-btn tv-nav-btn" data-screen="memories" data-tv-focusable tabindex="0">
+      <i class="nav-icon">🎬</i><span>Memories</span>
+    </button>
+  </nav>
+
+  <script src="capacitor.js"></script>
+  <script src="tv-nav.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/leaflet.markercluster/leaflet.markercluster.js"></script>
+  <script src="api-pixkul.js"></script>
+  <!-- shared upload job, used by app.js and screens/configuration.js -->
+  <script src="upload-job.js"></script>
+  <script src="screens/gallery.js"></script>
+  <script src="screens/people.js"></script>
+  <script src="screens/places.js"></script>
+  <script src="screens/family-tree.js"></script>
+  <script src="screens/duplicates.js"></script>
+  <script src="screens/configuration.js"></script>
+  <script src="screens/memories.js"></script>
+  <script src="screens/more.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
