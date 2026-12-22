@@ -2853,9 +2853,9 @@
   // "show me photos of X", "...in Y", "...from Z" -- "of" -> a person
   // token (who's IN the photo, matching how @person already works),
   // "in"/"from" -> a location token. Scans for every occurrence so a
-  // single sentence can combine both ("photos of Mimo in Amsterdam"),
+  // single sentence can combine both ("photos of Alex in Amsterdam"),
   // matching how Gallery's own filter chips already combine.
-  // "mimo and sandip" / "mimo or sandip" -> multiple names plus which
+  // "alex and sam" / "alex or sam" -> multiple names plus which
   // connective was used (mixed or absent -> no logic opinion, caller
   // keeps whatever AND/OR is already set). A bare "of X" with no
   // connective is unaffected -- still a single-name list.

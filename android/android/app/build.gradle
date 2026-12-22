@@ -12,7 +12,7 @@ android {
         // Keep versionName equal to APP_VERSION in src/screens/configuration.js.
         // Within one versionName the versionCode still rises with every published build
         // (1.04 is published as 110), so a new APK always installs over the previous one.
-        versionCode 110
+        versionCode 113
         versionName "1.04"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
