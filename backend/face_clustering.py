@@ -35,11 +35,49 @@ CHUNK_SIZE = 8000
 MIN_NEW_GROUP_SIZE = 3
 
 
+def _blur_filter():
+    """SQL condition that leaves blurry faces out, or "" while either switch is off (1.03 behaviour)."""
+    from face_quality import flag
+    if flag("face_quality") and flag("blurry_faces_ungrouped"):
+        return " AND COALESCE(blur_state, 0) != 1"
+    return ""
+
+
+def _person_matrix(averages, person_ids):
+    """ (row person ids, matrix): one row per person, or one per look of an optimized person (k x 512)."""
+    row_ids, rows = [], []
+    for pid in person_ids:
+        v = averages[pid]
+        if v.ndim == 2:
+            row_ids.extend([pid] * len(v))
+            rows.extend(v)
+        else:
+            row_ids.append(pid)
+            rows.append(v)
+    return row_ids, np.stack(rows)
+
+
 def _get_person_average_embeddings():
+    # Optimized people are represented by their looks (prototypes), so their faces are not read at all.
+    from face_quality import flag
+    protos = {}
+    if flag("optimize_faces"):
+        from person_summary import prototypes
+        protos = prototypes()
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL"
-        ).fetchall()
+        if protos:
+            # Read only the faces of people who are not optimized, through idx_faces_person (a NOT IN
+            # filter would still walk every face row, embeddings included).
+            rest = [r["id"] for r in conn.execute("SELECT id FROM persons") if r["id"] not in protos]
+            rows = conn.execute(
+                "SELECT person_id, embedding FROM faces WHERE person_id IN (" + ",".join(map(str, rest)) + ")"
+                + _blur_filter() + " AND embedding IS NOT NULL"
+            ).fetchall() if rest else []
+        else:
+            rows = conn.execute(
+                "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL" + _blur_filter()
+                + " AND embedding IS NOT NULL"  # Slimmed faces have no embedding
+            ).fetchall()
 
     by_person = {}
     for r in rows:
@@ -51,6 +89,7 @@ def _get_person_average_embeddings():
         stacked = np.stack(vecs)
         avg = stacked.mean(axis=0)
         averages[person_id] = avg / np.linalg.norm(avg)
+    averages.update(protos)  # K x 512 for optimized people
     return averages
 
 
@@ -61,7 +100,8 @@ def _video_group_vectors(file_id=None):
     """
     sums = {}
     with get_conn() as conn:
-        sql = "SELECT video_group_id, embedding FROM faces WHERE video_group_id IS NOT NULL AND person_id IS NULL"
+        sql = ("SELECT video_group_id, embedding FROM faces WHERE video_group_id IS NOT NULL AND person_id IS NULL"
+               " AND embedding IS NOT NULL")  # Slimmed faces have no embedding
         for r in conn.execute(sql + (" AND file_id = ?" if file_id is not None else ""),
                               (file_id,) if file_id is not None else ()):
             v = np.frombuffer(r["embedding"], dtype=np.float32)
@@ -81,22 +121,28 @@ def match_new_faces_to_existing_persons(threshold=EXISTING_PERSON_MATCH_THRESHOL
     if not person_averages:
         return 0
 
+    blur = _blur_filter()
     with get_conn() as conn:
         if file_id is not None:
             # Angle faces (is_angle = 1) follow their main face, never matched on their own.
             unassigned = conn.execute(
-                "SELECT id, embedding FROM faces WHERE person_id IS NULL AND is_angle = 0 AND file_id = ?", (file_id,)
+                "SELECT id, embedding FROM faces WHERE person_id IS NULL AND is_angle = 0 AND file_id = ?" + blur
+                + " AND embedding IS NOT NULL",
+                (file_id,)
             ).fetchall()
         else:
             unassigned = conn.execute(
-                "SELECT id, embedding FROM faces WHERE person_id IS NULL AND is_angle = 0"
+                "SELECT id, embedding FROM faces WHERE person_id IS NULL AND is_angle = 0" + blur
+                + " AND embedding IS NOT NULL"
             ).fetchall()
 
     if not unassigned:
         return 0
 
     person_ids = list(person_averages.keys())
-    person_matrix = np.stack([person_averages[pid] for pid in person_ids])
+    person_ids, person_matrix = _person_matrix(person_averages, person_ids)  # Looks of optimized people
+    optimized = {pid for pid in person_ids if person_averages[pid].ndim == 2}
+    new_on_optimized = []  # (person, vector) for the running update of their looks
     group_vecs = _video_group_vectors(file_id)
 
     attached = 0
@@ -121,9 +167,15 @@ def match_new_faces_to_existing_persons(threshold=EXISTING_PERSON_MATCH_THRESHOL
                     (matched_person_id, row["id"])
                 )
                 attached += 1
+                if matched_person_id in optimized:
+                    new_on_optimized.append((matched_person_id, face_norm.astype(np.float32)))
                 if verbose:
                     print(f"  [face-match] face_id={row['id']} matched existing "
                           f"person_id={matched_person_id} (distance={best_distance:.3f})")
+
+        if new_on_optimized:
+            from person_summary import add_matched
+            add_matched(conn, new_on_optimized)  # AC7 running update
 
     if verbose and attached:
         print(f"  [face-match] Attached {attached} new face(s) to existing person(s).")
@@ -184,7 +236,7 @@ def merge_unnamed_clusters_into_named_persons(threshold=EXISTING_PERSON_MATCH_TH
         if verbose:
             print("  [merge-unnamed] No named person has any faces yet -- nothing to match against.")
         return []
-    named_matrix = np.stack([averages[pid] for pid in named_ids])
+    named_ids, named_matrix = _person_matrix(averages, named_ids)  # Looks of optimized people
 
     with get_conn() as conn:
         face_counts = dict(conn.execute(
@@ -196,6 +248,8 @@ def merge_unnamed_clusters_into_named_persons(threshold=EXISTING_PERSON_MATCH_TH
         if unnamed_id not in averages:
             continue  # an unnamed person with zero faces shouldn't exist, but skip defensively rather than crash
         unnamed_vec = averages[unnamed_id]
+        if unnamed_vec.ndim == 2:  # Only named people are optimized; defensive
+            unnamed_vec = unnamed_vec.mean(axis=0) / (np.linalg.norm(unnamed_vec.mean(axis=0)) or 1.0)
         similarities = named_matrix @ unnamed_vec
         distances = 1.0 - similarities
         best_idx = int(np.argmin(distances))
@@ -387,14 +441,16 @@ def _cluster_faces(distance_threshold, match_existing_first, file_id, progress, 
         match_new_faces_to_existing_persons(file_id=file_id, person_averages=person_averages)
 
     # ids only first; embeddings are read one chunk at a time.
+    blur = _blur_filter()  # Blurry faces form no groups while the switches are on
+    blur += " AND embedding IS NOT NULL"  # Slimmed faces have no embedding
     with get_conn() as conn:
         if file_id is not None:
             all_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM faces WHERE person_id IS NULL AND is_angle = 0 AND file_id = ? ORDER BY id",
+                "SELECT id FROM faces WHERE person_id IS NULL AND is_angle = 0 AND file_id = ?" + blur + " ORDER BY id",
                 (file_id,)).fetchall()]
         else:
             all_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM faces WHERE person_id IS NULL AND is_angle = 0 ORDER BY id").fetchall()]
+                "SELECT id FROM faces WHERE person_id IS NULL AND is_angle = 0" + blur + " ORDER BY id").fetchall()]
 
     if not all_ids:
         return 0

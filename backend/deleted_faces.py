@@ -64,6 +64,8 @@ def tombstone_face(file_hash, embedding_bytes):
     -- scoped to the specific photo (by content hash) it came from.
     embedding_bytes: the raw float32 embedding as stored in faces.embedding.
     """
+    if embedding_bytes is None:
+        return  # A slimmed face has no embedding to remember
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO deleted_face_embeddings (file_hash, embedding) VALUES (?, ?)",

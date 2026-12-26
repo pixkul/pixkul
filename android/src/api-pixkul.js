@@ -124,9 +124,9 @@
     return r.json();
   }
 
-  function thumbnailUrl(fileId) {
-    // GET /api/thumbnail/{file_id}.
-    return `${getServerUrl()}/api/thumbnail/${fileId}`;
+  function thumbnailUrl(fileId, v) {
+    // GET /api/thumbnail/{file_id}; v = the shown enhanced version's id (refreshes the cache when it changes).
+    return `${getServerUrl()}/api/thumbnail/${fileId}` + (v ? `?v=${v}` : "");
   }
 
   function faceCropUrl(faceId) {
@@ -141,6 +141,25 @@
 
   const PixKulAPI = {
     getServerUrl,
+    // ---- enhanced versions (layers), same endpoints as the desktop ----
+    originalMediaUrl(fileId) { return `${getServerUrl()}/api/media/${fileId}?original=1`; },
+    layerImageUrl(layerId) { return `${getServerUrl()}/api/layers/${layerId}/image`; },
+    layerThumbUrl(layerId) { return `${getServerUrl()}/api/layers/${layerId}/thumbnail`; },
+    enhanceFile(fileId, strength) { return apiPost(`/api/files/${fileId}/enhance?strength=${strength || "medium"}`); },
+    fetchLayers(fileId) { return apiGet(`/api/files/${fileId}/layers`); },
+    // angle = clockwise degrees; base = the version on screen (layer id or "original"); omitted = newest.
+    rotateFile(fileId, angle, base) {
+      const b = base === undefined || base === null ? "" : `&base=${encodeURIComponent(base)}`;
+      return apiPost(`/api/files/${fileId}/rotate?angle=${angle}${b}`);
+    },
+    setLayerShow(fileId, enhanced) { return apiPost(`/api/files/${fileId}/layers/show`, { enhanced }); },
+    keepLayer(layerId) { return apiPost(`/api/layers/${layerId}/keep`); },
+    discardLayer(layerId) { return apiPost(`/api/layers/${layerId}/discard`); },
+    deleteLayer(layerId) { return apiDelete(`/api/layers/${layerId}`); },
+    restoreBinnedLayer(layerId) { return apiPost(`/api/bin/layers/${layerId}/restore`); },
+    purgeBinnedLayer(layerId) { return apiDelete(`/api/bin/layers/${layerId}`); },
+    // AI deblur model status (enhanceFile(id, "deblur") runs the AI deblur on the computer)
+    fetchDeblurModel() { return apiGet("/api/deblur/model"); },
     thumbnailUrl,
     faceCropUrl,
     mediaUrl,
@@ -513,6 +532,18 @@
       // { status, count }.
       return apiPost("/api/locations/bulk-review");
     },
+    // offline spelling suggestions for a typed place; never saves anything.
+    async suggestPlaces(q, limit) {
+      try {
+        const r = await apiGet("/api/places/suggest", { q: q || "", limit: limit || 3 });
+        return (r && r.suggestions) || [];
+      } catch (e) {
+        return [];
+      }
+    },
+
+    // pins also carry placement ("gps" / "city" / "country"), manual and country (ISO code); the
+    // answer has countries [{code, name, photo_count, location_count, lat, lon, locations}] for the same filter.
     fetchMapLocations(filters) {
       // GET /api/map/locations -- the pins for the Places map. Same repeated
       // convention as fetchGallery. Returns { pins: [{ location_text,

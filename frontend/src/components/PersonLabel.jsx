@@ -7,6 +7,7 @@ import {
   fetchPersonClusters, setPersonsAnchor, setPersonCluster,
 } from "../api";
 import PersonFacesModal from "./PersonFacesModal";
+import BlurryFacesReview from "./BlurryFacesReview";
 import FamilyTreeView from "./FamilyTreeView";
 
 const CARD_MIN_WIDTH = 220;
@@ -760,6 +761,9 @@ export default function PersonLabel({ onViewInGallery, focusPersonId = null, foc
           </div>
         )}
       </div>
+
+      {/* Blurry faces review (only while the Face quality switch is on) */}
+      <BlurryFacesReview onChanged={load} />
 
       <div className="tagged-section">
         <h3

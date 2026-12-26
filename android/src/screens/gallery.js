@@ -50,6 +50,36 @@
     return !!(featureFlags[flagName] && featureFlags[flagName].enabled);
   }
 
+  // "Did you mean" chips under a location box. host = an empty element under the input; onPick(text)
+  // runs after the box holds the chosen spelling. Answers for older text are dropped (reqId).
+  function attachPlaceSuggestions(input, host, onPick) {
+    let timer = null;
+    let reqId = 0;
+    let picked = null;
+    const update = () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 3 || q === picked) { host.innerHTML = ""; return; }
+      const id = ++reqId;
+      timer = setTimeout(async () => {
+        const list = await window.PixKulAPI.suggestPlaces(q, 3);
+        if (id !== reqId) return;
+        host.innerHTML = list.length
+          ? `<span class="place-suggestions-label">Did you mean</span>` + list.map((x, i) =>
+            `<button type="button" class="place-suggestion-chip" data-i="${i}">${escapeHtml(x.text)}</button>`).join("")
+          : "";
+        host.querySelectorAll(".place-suggestion-chip").forEach((b) => b.addEventListener("click", () => {
+          picked = list[Number(b.dataset.i)].text;
+          input.value = picked;
+          host.innerHTML = "";
+          if (onPick) onPick(picked);
+        }));
+      }, 300);
+    };
+    input.addEventListener("input", update);
+    update();
+  }
+
   function escapeHtml(s) {
     const div = document.createElement("div");
     div.textContent = s == null ? "" : String(s);
@@ -265,7 +295,7 @@
     cell.setAttribute("data-tv-focusable", "");
     const img = document.createElement("img");
     img.loading = "lazy";
-    const thumbUrl = window.PixKulAPI.thumbnailUrl(item.id);
+    const thumbUrl = window.PixKulAPI.thumbnailUrl(item.id, item.shown_layer_id);
     img.src = thumbUrl;
     img.alt = "";
     // Real bug reported directly after live TV testing (this app's own
@@ -305,6 +335,14 @@
       img.removeEventListener("error", onThumbError);
     });
     cell.appendChild(img);
+    // original + enhanced versions under one tile.
+    if (item.layer_count > 0) {
+      cell.classList.add("gallery-thumb-layered");
+      const lb = document.createElement("span");
+      lb.className = "gallery-layers-badge";
+      lb.textContent = `◈ ${item.layer_count + 1}`;
+      cell.appendChild(lb);
+    }
     if (item.file_type === "video") {
       const badge = document.createElement("span");
       badge.className = "gallery-video-badge";
@@ -576,6 +614,8 @@
               ${kind === "location" ? 'placeholder="e.g. Goa, IN"' : ""} />
             <div id="galleryBulkEditSuggestions" class="people-suggestions hidden"></div>
           </div>
+          <!-- "Did you mean" chips for Set place -->
+          <div id="galleryBulkPlaceSuggestions" class="place-suggestions"></div>
           <div id="galleryBulkEditSummary" class="status-text" style="margin-top:8px;">Counting…</div>
           <div class="settings-row" style="margin-top:12px;">
             <button id="galleryBulkEditApply" class="primary" disabled>Apply</button>
@@ -643,6 +683,8 @@
         applyBtn.disabled = false;
       }
     });
+    // offline "Did you mean" for the place box; a pick refreshes the counts like typing.
+    if (kind === "location") attachPlaceSuggestions(input, overlay.querySelector("#galleryBulkPlaceSuggestions"), refresh);
     refresh();
     input.focus();
   }
@@ -1326,6 +1368,8 @@
         </div>
         <div class="people-edit-body">
           <input type="text" id="lightboxLocationInput" class="people-name-input" placeholder="e.g. Paris, France" value="${escapeHtml(item.location_text || "")}" style="width:100%;" />
+          <!-- "Did you mean" chips for the viewer's Set location -->
+          <div id="lightboxPlaceSuggestions" class="place-suggestions"></div>
           <div class="settings-row" style="margin-top:12px;">
             <button id="lightboxLocationSaveBtn" class="primary">Save</button>
           </div>
@@ -1335,6 +1379,8 @@
     `;
     document.body.appendChild(overlay);
     overlay.querySelector(".lightbox-location-edit-close").addEventListener("click", closeLocationEditOverlay);
+    // offline "Did you mean" (a tap only fills the box; Save saves it).
+    attachPlaceSuggestions(overlay.querySelector("#lightboxLocationInput"), overlay.querySelector("#lightboxPlaceSuggestions"));
     overlay.addEventListener("click", (e) => { if (e.target === overlay) closeLocationEditOverlay(); });
     overlay.querySelector("#lightboxLocationSaveBtn").addEventListener("click", async () => {
       const value = overlay.querySelector("#lightboxLocationInput").value.trim();
@@ -1795,6 +1841,8 @@
       });
     }
 
+    setupLayers(item, lb, mediaHost, mediaEl, thisRenderToken); // enhanced versions (photos only)
+
     // Basic swipe-to-navigate, matching the same touch pattern the
     // Duplicates screen will reuse. mediaHost (declared above) is the
     // same element as .lightbox-media -- it carries both the class
@@ -1810,6 +1858,223 @@
       }
       touchStartX = null;
     }, { passive: true });
+  }
+
+  // ---- enhanced versions of a photo (same backend as the desktop LayerViewer) ----
+  const LAYER_STRENGTHS = [["light", "Light"], ["medium", "Medium"], ["strong", "Strong"]];
+  const LAYER_DEBLUR = ["deblur", "AI deblur"];
+  const LAYER_CHIPS = { light: "L", medium: "M", strong: "S", deblur: "AI" }; // short method chips
+  const layerLabel = (s) => ([...LAYER_STRENGTHS, LAYER_DEBLUR].find(([k]) => k === s) || [s, s])[1];
+  // labels of a rotation (net clockwise turn against the original) and of any version.
+  const rotLabel = (r) => ({ 90: "↻ Rotated 90° right", 180: "↻ Rotated 180°", 270: "↺ Rotated 90° left" }[r] || "Rotated");
+  const verLabel = (l) => (l.strength === "rotate" ? rotLabel(l.rotation) : `✨ Enhanced (${layerLabel(l.strength)})`);
+  const shortLabel = (l) => (l.strength === "rotate" ? rotLabel(l.rotation).slice(2) : layerLabel(l.strength));
+
+  // Touch / pointer slider: the left picture over the right one. Its touches do not reach the swipe handler.
+  function layerSlider(left, right, leftLabel, rightLabel) {
+    const box = document.createElement("div");
+    box.className = "lb-compare";
+    box.innerHTML = `<img class="lb-compare-under" alt="" src="${escapeHtml(right)}" />
+      <div class="lb-compare-top"><img alt="" src="${escapeHtml(left)}" /></div>
+      <div class="lb-compare-bar"></div><div class="lb-compare-knob">‹ ›</div>
+      <span class="lb-layer-tag lb-tag-left">${escapeHtml(leftLabel)}</span>
+      <span class="lb-layer-tag lb-tag-right">${escapeHtml(rightLabel)}</span>`;
+    const set = (pct) => {
+      pct = Math.max(0, Math.min(100, pct));
+      box.querySelector(".lb-compare-top").style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+      box.querySelector(".lb-compare-bar").style.left = pct + "%";
+      box.querySelector(".lb-compare-knob").style.left = pct + "%";
+    };
+    const at = (x) => { const r = box.getBoundingClientRect(); set(((x - r.left) / r.width) * 100); };
+    ["touchstart", "touchmove", "touchend"].forEach((t) => box.addEventListener(t, (e) => {
+      e.stopPropagation();
+      if (t !== "touchend") at(e.touches[0].clientX);
+    }, { passive: true }));
+    let down = false;
+    box.addEventListener("mousedown", (e) => { down = true; at(e.clientX); });
+    box.addEventListener("mousemove", (e) => { if (down) at(e.clientX); });
+    window.addEventListener("mouseup", () => { down = false; });
+    set(50);
+    return box;
+  }
+
+  async function setupLayers(item, lb, mediaHost, mediaEl, token) {
+    if (item.file_type === "video") return;
+    const API = window.PixKulAPI;
+    const bar = document.createElement("div");
+    bar.className = "lb-layer-bar";
+    mediaHost.after(bar);
+    mediaHost.classList.add("lb-layer-host");
+    const st = { layers: [], show: true, idx: 0, cand: null, strength: "medium", compare: false, busy: false, msg: "",
+      ai: false, turn: 0, tools: false }; // ai = AI deblur; turn = preview turn, tools = 🛠 open
+    const alive = () => token === lightboxRenderToken;
+
+    async function reload(keepIdx) {
+      try {
+        const r = await API.fetchLayers(item.id);
+        if (!alive()) return;
+        st.layers = r.layers; st.show = r.show_enhanced;
+        if (!keepIdx) st.idx = 0;
+        item.layer_count = r.layers.length;
+        item.shown_layer_id = r.shown_layer_id;
+        const cell = document.querySelector(`.gallery-thumb-cell[data-id="${item.id}"]`);
+        if (cell && !viewerSource) cell.replaceWith(renderThumb(item));
+      } catch (e) { /* older server: no versions */ }
+    }
+    const src = (l) => (l ? API.layerImageUrl(l.id) : API.originalMediaUrl(item.id));
+    async function run(fn) {
+      st.busy = true; draw();
+      try { await fn(); } catch (e) { st.msg = e.message; }
+      st.busy = false;
+      if (alive()) draw();
+    }
+    // turn the shown picture by st.turn, scaled so the turned picture still fits the viewer.
+    function fitTurn() {
+      const t = st.turn;
+      if (!t) { mediaEl.style.transform = ""; return; }
+      const w = mediaEl.clientWidth, h = mediaEl.clientHeight;
+      const W = mediaHost.clientWidth || w, H = mediaHost.clientHeight || h;
+      const side = t === 90 || t === 270;
+      const s = side && w && h ? Math.min(1, W / h, H / w) : 1;
+      mediaEl.style.transition = "transform 0.15s ease-out";
+      mediaEl.style.transform = `rotate(${t}deg) scale(${s})`;
+    }
+    const seg = (cur, attr) => `<span class="lb-seg">${(st.ai ? [...LAYER_STRENGTHS, LAYER_DEBLUR] : LAYER_STRENGTHS).map(([k, t]) =>
+      `<button data-${attr}="${k}" class="lb-chip ${k === cur ? "on" : ""}" aria-label="${t}" ${st.busy ? "disabled" : ""}>${LAYER_CHIPS[k] || t}</button>`).join("")}</span>`;
+
+    function draw() {
+      if (!alive()) return;
+      const n = st.layers.length;
+      const cur = st.idx < n ? st.layers[st.idx] : null;
+      const flags = isFeatureEnabled("blur_finder");
+      mediaHost.querySelectorAll(".lb-compare, .lb-layer-tag").forEach((el) => el.remove());
+      let html = "";
+      if (st.cand) {
+        const base = st.cand.base_layer_id ? st.layers.find((l) => l.id === st.cand.base_layer_id) : null;
+        mediaEl.style.display = "none";
+        mediaHost.appendChild(layerSlider(src(base), API.layerImageUrl(st.cand.layer_id),
+          base ? `Current (${shortLabel(base)})` : "Original", `New (${layerLabel(st.cand.strength)})`));
+        // one compact row (chips, Keep, Discard); a busy label only while it works.
+        html = `${st.busy ? `<div class="status-text">${st.strength === "deblur" ? "AI deblur… (about a minute)" : "Sharpening…"}</div>` : ""}
+          <div class="lb-layer-row">${seg(st.cand.strength, "redo")}
+          <button class="primary" data-act="keep" ${st.busy ? "disabled" : ""}>✓ Keep</button>
+          <button data-act="discard" ${st.busy ? "disabled" : ""}>✕ Discard</button></div>`;
+      } else if (n && st.compare) {
+        mediaEl.style.display = "none";
+        const l = cur || st.layers[0];
+        mediaHost.appendChild(layerSlider(API.originalMediaUrl(item.id), src(l), "Original", shortLabel(l)));
+      } else {
+        mediaEl.style.display = "";
+        if (n) {
+          const want = src(cur);
+          if (mediaEl.src !== want) mediaEl.src = want;
+          const tag = document.createElement("span");
+          tag.className = "lb-layer-tag lb-tag-left" + (cur ? " lb-tag-enh" : "");
+          tag.textContent = cur ? verLabel(cur) : "Original"; // rotation label
+          mediaHost.appendChild(tag);
+        }
+      }
+      if (!st.cand) {
+        // one short row (‹ n / m ›, 🛠, Keep / Discard of a turn); the tools open under it on 🛠.
+        const dis = st.busy ? "disabled" : "";
+        html += `<div class="lb-layer-row">
+            ${n ? `<button data-act="newer" ${st.idx === 0 || st.compare ? "disabled" : ""} aria-label="Newer version">‹</button>
+            <span class="lb-layer-pos">${st.idx + 1} / ${n + 1}</span>
+            <button data-act="older" ${st.idx >= n || st.compare ? "disabled" : ""} aria-label="Older version or original">›</button>` : ""}
+            ${st.compare ? `<button data-act="compare">◫ Back</button>` : ""}
+            <button class="lb-tools-btn ${st.tools ? "on" : ""}" data-act="tools" aria-label="Edit tools" aria-expanded="${st.tools}">🛠</button>
+            ${st.turn ? `<button class="primary" data-act="keepturn" ${dis}>${st.busy ? "Rotating…" : "✓ Keep"}</button>
+            <button data-act="discardturn" ${dis}>✕ Discard</button>` : ""}
+          </div>`;
+        if (st.tools && !st.compare) {
+          html += `<div class="lb-layer-row lb-rotate-row"><span class="lb-compass ${st.busy ? "off" : ""}" data-compass role="button"
+              aria-label="Rotate, now ${st.turn}°: tap to turn 90° right, drag the needle to point it">
+              <span class="lb-compass-n">N</span><span class="lb-compass-needle" style="transform:rotate(${st.turn}deg)"></span>
+              <span class="lb-compass-deg">${st.turn}°</span></span>
+              ${flags && !st.turn ? `${seg(st.strength, "str")}
+              <button data-act="sharpen" ${dis}>${st.busy ? (st.strength === "deblur" ? "AI deblur…" : "Sharpening…") : n ? "✨ Enhance" : "✨ Sharpen"}</button>` : ""}
+            </div>`;
+          if (n) {
+            html += `<div class="lb-layer-row"><span class="lb-seg">
+                <button data-show="1" class="${st.show ? "on" : ""}">Show: Newest</button>
+                <button data-show="0" class="${st.show ? "" : "on"}">Original</button></span>
+                <button data-act="compare" aria-label="Compare with the original">⇆</button>
+                ${cur ? `<button class="duplicate-delete-btn" data-act="delete" aria-label="Delete this version" ${st.busy || st.turn ? "disabled" : ""}>🗑</button>` : ""}
+              </div>`;
+          }
+        }
+      }
+      if (st.msg) html += `<div class="status-text">${escapeHtml(st.msg)}</div>`;
+      bar.innerHTML = html;
+      bar.classList.toggle("hidden", !html);
+      fitTurn();
+
+      bar.querySelectorAll("[data-str]").forEach((b) => b.addEventListener("click", () => { st.strength = b.dataset.str; draw(); }));
+      bar.querySelectorAll("[data-redo]").forEach((b) => b.addEventListener("click", () => run(async () => {
+        st.strength = b.dataset.redo; // the busy label names the method
+        st.cand = await API.enhanceFile(item.id, b.dataset.redo);
+      })));
+      bar.querySelectorAll("[data-show]").forEach((b) => b.addEventListener("click", () => run(async () => {
+        await API.setLayerShow(item.id, b.dataset.show === "1"); await reload(true);
+      })));
+      const on = (act, fn) => { const b = bar.querySelector(`[data-act="${act}"]`); if (b) b.addEventListener("click", fn); };
+      on("newer", () => { st.idx = Math.max(0, st.idx - 1); st.msg = ""; st.turn = 0; draw(); }); // reset turn
+      on("older", () => { st.idx = Math.min(n, st.idx + 1); st.msg = ""; st.turn = 0; draw(); });
+      // Keep writes one version from the picture on screen.
+      on("discardturn", () => { st.turn = 0; draw(); });
+      on("tools", () => { st.tools = !st.tools; draw(); });
+      // compass. A tap turns 90° right; dragging points the needle to the nearest quarter turn.
+      const dial = bar.querySelector("[data-compass]");
+      if (dial && !st.busy) {
+        let d = null;
+        const angleAt = (e) => {
+          const r = dial.getBoundingClientRect();
+          const a = (Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2))) * 180) / Math.PI;
+          return (Math.round(((a + 360) % 360) / 90) % 4) * 90;
+        };
+        ["touchstart", "touchmove", "touchend"].forEach((t) => dial.addEventListener(t, (e) => e.stopPropagation(), { passive: true }));
+        dial.addEventListener("pointerdown", (e) => { d = { x: e.clientX, y: e.clientY, moved: false }; dial.setPointerCapture(e.pointerId); });
+        dial.addEventListener("pointermove", (e) => {
+          if (!d || (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8)) return;
+          d.moved = true;
+          const a = angleAt(e);
+          if (a !== st.turn) { st.turn = a; dial.querySelector(".lb-compass-needle").style.transform = `rotate(${a}deg)`;
+            dial.querySelector(".lb-compass-deg").textContent = `${a}°`; fitTurn(); }
+        });
+        dial.addEventListener("pointerup", () => {
+          const moved = d && d.moved; d = null;
+          if (!moved) st.turn = (st.turn + 90) % 360;
+          st.msg = ""; draw();
+        });
+      }
+      on("keepturn", () => run(async () => {
+        const base = n ? (cur ? cur.id : "original") : undefined;
+        const r = await API.rotateFile(item.id, st.turn, base);
+        await API.keepLayer(r.layer_id);
+        st.turn = 0; await reload();
+        st.msg = ""; // no "Kept" message; the label shows it
+      }));
+      on("compare", () => { st.compare = !st.compare; draw(); });
+      on("sharpen", () => run(async () => { st.msg = ""; st.cand = await API.enhanceFile(item.id, st.strength); }));
+      on("keep", () => run(async () => {
+        const c = st.cand; await API.keepLayer(c.layer_id); st.cand = null; await reload(); // faces looked for on it
+        st.msg = ""; // no "Kept" message
+      }));
+      on("discard", () => run(async () => {
+        await API.discardLayer(st.cand.layer_id); st.cand = null; st.msg = "Discarded. Nothing was added.";
+      }));
+      on("delete", () => {
+        if (!confirm("Delete this version? It goes to the Bin (restorable for 30 days). The original photo, its faces, names and place stay as they are.")) return;
+        run(async () => { await API.deleteLayer(cur.id); await reload(); st.msg = "That enhanced version was moved to the Bin."; });
+      });
+    }
+
+    if (item.layer_count !== 0) await reload();
+    if (isFeatureEnabled("blur_finder") && isFeatureEnabled("ai_deblur")) {
+      try { st.ai = !!(await API.fetchDeblurModel()).present; } catch (e) { st.ai = false; }
+    }
+    if (!alive()) return;
+    if (st.layers.length) draw(); else { mediaEl.style.display = ""; draw(); }
   }
 
   // ---- Lightbox faces filmstrip -- matches the desktop web app's
@@ -2577,6 +2842,9 @@
     return "Due to be auto-removed soon";
   }
 
+  // Bin rows of enhanced versions have layer_id instead of id.
+  const binKey = (item) => (item.layer_id ? `L${item.layer_id}` : String(item.id));
+
   function renderBinBody(overlay, items) {
     const bodyEl = overlay.querySelector("#binBody");
     if (items.length === 0) {
@@ -2592,19 +2860,20 @@
       </div>
       <ul id="binList" class="media-list">
         ${items.map((item) => `
-          <li class="media-item" data-file-id="${item.id}">
+          <!-- an enhanced version is keyed L<layer_id> -->
+          <li class="media-item" data-file-id="${binKey(item)}">
             <div class="checkbox-row" style="align-items:center;">
-              <img class="media-thumb" alt="" src="${escapeHtml(window.PixKulAPI.thumbnailUrl(item.id))}" />
+              <img class="media-thumb" alt="" src="${escapeHtml(item.layer_id ? window.PixKulAPI.layerThumbUrl(item.layer_id) : window.PixKulAPI.thumbnailUrl(item.id))}" />
               <span style="flex:1; min-width:0;">
                 <div>${escapeHtml(item.filename)}</div>
                 <div class="muted">${daysRemainingText(item.days_remaining)}</div>
               </span>
             </div>
             <div class="settings-row" style="margin-top:6px;">
-              <button class="primary bin-restore-btn" data-file-id="${item.id}" style="flex:1;">Restore</button>
-              <button class="duplicate-delete-btn bin-purge-btn" data-file-id="${item.id}" style="flex:1;">Delete Forever</button>
+              <button class="primary bin-restore-btn" data-file-id="${binKey(item)}" style="flex:1;">Restore</button>
+              <button class="duplicate-delete-btn bin-purge-btn" data-file-id="${binKey(item)}" style="flex:1;">Delete Forever</button>
             </div>
-            <div class="status-text bin-row-status" data-file-id="${item.id}"></div>
+            <div class="status-text bin-row-status" data-file-id="${binKey(item)}"></div>
           </li>
         `).join("")}
       </ul>
@@ -2629,13 +2898,14 @@
     }
     bodyEl.querySelectorAll(".bin-restore-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const id = Number(btn.dataset.fileId);
+        const id = btn.dataset.fileId; // "L<layer_id>" for an enhanced version
         const row = bodyEl.querySelector(`.media-item[data-file-id="${id}"]`);
         const statusEl = row.querySelector(".bin-row-status");
         row.querySelectorAll("button").forEach((b) => { b.disabled = true; });
         statusEl.textContent = "Restoring...";
         try {
-          await window.PixKulAPI.restoreBinnedFile(id);
+          if (id.startsWith("L")) await window.PixKulAPI.restoreBinnedLayer(Number(id.slice(1)));
+          else await window.PixKulAPI.restoreBinnedFile(Number(id));
           row.remove();
           updateEmptyBtnCount();
         } catch (err) {
@@ -2647,13 +2917,14 @@
     bodyEl.querySelectorAll(".bin-purge-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (!confirm("Permanently delete this file? This cannot be undone.")) return;
-        const id = Number(btn.dataset.fileId);
+        const id = btn.dataset.fileId; // "L<layer_id>" for an enhanced version
         const row = bodyEl.querySelector(`.media-item[data-file-id="${id}"]`);
         const statusEl = row.querySelector(".bin-row-status");
         row.querySelectorAll("button").forEach((b) => { b.disabled = true; });
         statusEl.textContent = "Deleting...";
         try {
-          await window.PixKulAPI.purgeBinnedFile(id);
+          if (id.startsWith("L")) await window.PixKulAPI.purgeBinnedLayer(Number(id.slice(1)));
+          else await window.PixKulAPI.purgeBinnedFile(Number(id));
           row.remove();
           updateEmptyBtnCount();
         } catch (err) {

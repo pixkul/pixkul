@@ -32,6 +32,7 @@ from family_tree import build_family_tree
 from gallery_query import build_filtered_file_query, get_gallery_summary
 from smart_query import get_person_location_timeline, get_persons_at_location
 from world_map import get_map_locations
+import place_lookup  # Offline "Did you mean" for typed places
 import repo_config
 import socket
 import background_jobs
@@ -40,6 +41,10 @@ import debug_logger
 app = FastAPI(title="PixKul API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 init_db()
+
+# Read the offline city list in the background at start, so the first Map load does not wait for it
+# (about 0.9 s and ~90 MB once per process, measured 2026-12-25). Any error leaves the lazy load to the first lookup.
+threading.Thread(target=place_lookup._load, name="place-lookup-preload", daemon=True).start()
 
 
 # ---------------- CONFIGURATION (repositories, input directory, processing) ----------------
@@ -516,6 +521,83 @@ def get_network_info(request: Request):
     return {"lan_ip": _detect_lan_ip(), "port": port, "hostname": hostname}
 
 
+# ---------------- PHONE QR CODE ----------------
+QR_LOGO_SHARE = 0.20  # the logo covers at most this share of the code's width (level H corrects up to 30 %)
+
+
+def _phone_qr_text(request: Request):
+    """The text inside the QR code, from the same values the Gallery banner shows."""
+    from urllib.parse import quote
+    info = get_network_info(request)
+    if not info["lan_ip"]:
+        raise HTTPException(503, "No local network address found (is the computer on WiFi or a network cable?)")
+    url = f"http://{info['lan_ip']}:{info['port']}"
+    text = "pixkul://connect?url=" + quote(url, safe="")
+    alt = None
+    if info["hostname"]:
+        host = info["hostname"] if info["hostname"].lower().endswith(".local") else f"{info['hostname']}.local"
+        alt = f"http://{host}:{info['port']}"
+        text += "&alt=" + quote(alt, safe="")
+    return text + "&v=1", url, alt
+
+
+def _qr_logo_data_uri():
+    """The PixKul icon as a small PNG data URI (from the built app, else the source's public folder)."""
+    import base64
+    import io
+    from PIL import Image as _Image
+    for p in (FRONTEND_DIST / "icon-192.png", BASE_DIR / "frontend" / "public" / "icon-192.png"):
+        if p.exists():
+            with _Image.open(p) as im:
+                im = im.convert("RGBA")
+                im.thumbnail((96, 96))
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    return None
+
+
+def _require_qr_switch():
+    flags = repo_config.get_feature_flags()
+    if not flags.get("phone_qr_code", {}).get("enabled"):
+        raise HTTPException(409, "Switched off in Configuration (phone_qr_code)")
+
+
+@app.get("/api/network-info/qr")
+def get_network_qr(request: Request):
+    _require_qr_switch()
+    text, url, alt = _phone_qr_text(request)
+    return {"text": text, "url": url, "alt": alt}
+
+
+@app.get("/api/network-info/qr.svg")
+def get_network_qr_svg(request: Request):
+    _require_qr_switch()
+    try:
+        import segno
+    except ImportError:
+        raise HTTPException(503, "The QR code library (segno) is not installed: run pip install -r requirements.txt")
+    import io
+    text, _, _ = _phone_qr_text(request)
+    qr = segno.make(text, error="h", micro=False, boost_error=False)
+    scale, border = 8, 4
+    buf = io.BytesIO()
+    qr.save(buf, kind="svg", scale=scale, border=border, xmldecl=False, svgns=True, dark="#000", light="#fff")
+    svg = buf.getvalue().decode()
+    logo = _qr_logo_data_uri()
+    if logo:
+        modules = qr.symbol_size(scale=1, border=0)[0]
+        side = (modules + 2 * border) * scale
+        logo_w = int(modules * scale * QR_LOGO_SHARE)
+        pad = scale  # one module of white around the logo
+        x = (side - logo_w) / 2
+        overlay = (f'<rect x="{x - pad}" y="{x - pad}" width="{logo_w + 2 * pad}" height="{logo_w + 2 * pad}" '
+                   f'fill="#fff" rx="{pad}"/><image x="{x}" y="{x}" width="{logo_w}" height="{logo_w}" '
+                   f'href="{logo}"/>')
+        svg = svg.replace("</svg>", overlay + "</svg>")
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
 # Version shown on the Configuration tab. VERSION sits in the root
 # (BASE_DIR, the folder that holds backend/), in a source checkout and in the
 # Windows and Mac installs alike; both installers overwrite it on reinstall.
@@ -587,6 +669,15 @@ def get_timeline():
             GROUP BY ym ORDER BY ym ASC
         """).fetchall()
     return [dict(r) for r in rows]
+
+
+# Offline spelling suggestions for a typed place (never saves anything).
+@app.get("/api/places/suggest")
+def places_suggest(q: str = "", limit: int = 3):
+    q = (q or "").strip()[:200]
+    if len(q) < 3:
+        return {"suggestions": []}
+    return {"suggestions": place_lookup.suggest(q, limit=max(1, min(limit, 5)))}
 
 
 @app.get("/api/search/suggestions")
@@ -748,9 +839,10 @@ def _gallery_where(year=None, start_date=None, end_date=None, q=None, person_log
         # stays consistent with the rest of the app, without leaking
         # the database's internal naming into the public parameter.
         params["file_type"] = "image" if file_type == "photo" else "video"
-
     # end of the code moved out of get_gallery(); callers add limit/offset.
     return where_clause, params
+
+
 
 
 def _gallery_page(where_clause, params, with_total, page, page_size):
@@ -799,6 +891,13 @@ def _gallery_page(where_clause, params, with_total, page, page_size):
             d["filename"] = None
         del d["current_path"]
         results.append(d)
+    # Kept enhanced versions per photo (Layers badge) and the one the tile shows.
+    import layers
+    info = layers.layer_info([d["id"] for d in results])
+    for d in results:
+        n, shown = info.get(d["id"], (0, None))
+        d["layer_count"] = n
+        d["shown_layer_id"] = shown
     return {"total": total, "page": page, "page_size": page_size, "items": results}
 
 
@@ -867,7 +966,15 @@ def get_gallery_position(request: Request, file_id: int, year: str = None, start
 
 
 @app.get("/api/thumbnail/{file_id}")
-def get_thumbnail(file_id: int):
+def get_thumbnail(file_id: int, original: bool = False):
+    # A photo with a kept enhanced version shows it (unless Show: Original or ?original=1).
+    if not original:
+        import layers
+        shown = layers.shown_layer(file_id)
+        if shown is not None:
+            lpath = layers.layer_thumbnail_path(shown["id"])
+            if lpath:
+                return FileResponse(lpath, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
     path = thumbnail_path_for(file_id)
     if not path.exists() or path.stat().st_size == 0:
         repaired = regenerate_thumbnail(file_id)
@@ -902,7 +1009,7 @@ def get_playback_status(file_id: int, retry: bool = False):
 
 
 @app.get("/api/media/{file_id}")
-def get_media(file_id: int, request: Request):
+def get_media(file_id: int, request: Request, original: bool = False):  # original=1 skips the shown version
     """
     Serves the media file for display/playback.
 
@@ -931,6 +1038,14 @@ def get_media(file_id: int, request: Request):
             return JSONResponse({"status": st}, status_code=202 if st == "preparing" else 500)
         content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         return range_requests_response(request, path, content_type)
+
+    # The shown enhanced version (slideshow, phone viewer); ?original=1 gives the original file.
+    if not original:
+        import layers
+        shown = layers.shown_layer(file_id)
+        if shown is not None:
+            return FileResponse(layers.layer_image_path(shown["id"]), media_type="image/jpeg",
+                                headers={"Cache-Control": "no-cache"})
 
     # RAW photos are shown as the JPEG preview embedded in them.
     from media_formats import is_raw, raw_preview_jpeg
@@ -997,7 +1112,27 @@ def get_bin():
     """
     from bin_management import purge_expired, list_binned_files
     purge_expired()
-    return list_binned_files()
+    # Enhanced versions in the Bin come after the files, each with its layer_id.
+    from layers import list_binned_layers
+    return list_binned_files() + list_binned_layers()
+
+
+# Restore / purge one enhanced version from the Bin.
+@app.post("/api/bin/layers/{layer_id}/restore")
+def restore_binned_layer(layer_id: int):
+    from layers import restore_layer
+    r = restore_layer(layer_id)
+    if not r:
+        raise HTTPException(404, "Not found in bin")
+    return r
+
+
+@app.delete("/api/bin/layers/{layer_id}")
+def purge_binned_layer(layer_id: int):
+    from layers import purge_layer
+    if not purge_layer(layer_id):
+        raise HTTPException(404, "Not found in bin")
+    return {"status": "purged", "layer_id": layer_id}
 
 
 @app.post("/api/bin/{file_id}/restore")
@@ -1133,6 +1268,7 @@ def list_persons():
         override_rows = conn.execute(
             "SELECT id, representative_face_id FROM persons WHERE representative_face_id IS NOT NULL").fetchall()
     overrides = {r["id"]: r["representative_face_id"] for r in override_rows}
+    best_faces = _best_face_per_person()  # {} while the Face quality switch is off
     results = []
     for r in rows:
         d = dict(r)
@@ -1147,6 +1283,8 @@ def list_persons():
             # they may still hold relationship/family-tree data worth
             # keeping regardless of current face count.
             continue
+        if d["id"] in best_faces:
+            d["sample_face_id"] = best_faces[d["id"]]  # Best-quality face instead of the first one
         if d["id"] in overrides:
             d["sample_face_id"] = overrides[d["id"]]
         d["needs_tagging"] = is_unnamed
@@ -1197,8 +1335,69 @@ def delete_person(person_id: int):
     return {"status": "deleted"}
 
 @app.get("/api/persons/{person_id}/faces")
-def list_person_faces(person_id: int):
+def list_person_faces(person_id: int, page: Optional[int] = None, page_size: int = 60, view: str = "all"):
+    # With page -> one page from the server ("best" or "all"); without -> the old full list (Android, 1.03).
+    if page is not None:
+        from person_management import get_person_faces_page
+        return get_person_faces_page(person_id, page, page_size, "best" if view == "best" else "all")
     return get_person_faces(person_id)
+
+
+# ---------------- OPTIMIZE FACES ----------------
+@app.get("/api/optimize-faces/status")
+def optimize_faces_status():
+    import person_summary
+    with get_conn() as conn:
+        people = conn.execute("SELECT COUNT(*) c FROM persons WHERE optimized_at IS NOT NULL").fetchone()["c"]
+        slimmed = conn.execute("SELECT COUNT(*) c FROM faces WHERE slimmed = 1").fetchone()["c"]
+    return {"job": person_summary.job_status(), "optimized_people": people, "slimmed_faces": slimmed,
+            "min_faces": person_summary.get_min_faces()}
+
+
+@app.post("/api/optimize-faces/start")
+def optimize_faces_start(action: str = "optimize", dry_run: bool = True, person_id: Optional[int] = None):
+    import person_summary
+    try:
+        return person_summary.start_job(action, dry_run=dry_run, person_id=person_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# Declared before /api/optimize-faces/{action}, which would otherwise catch it.
+class MinFacesRequest(BaseModel):
+    value: int
+
+
+@app.post("/api/optimize-faces/min-faces")
+def optimize_faces_min_faces(body: MinFacesRequest):
+    import person_summary
+    try:
+        return {"min_faces": person_summary.set_min_faces(body.value)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/optimize-faces/{action}")
+def optimize_faces_action(action: str):
+    import person_summary
+    fn = {"pause": person_summary.pause_job, "resume": person_summary.resume_job,
+          "clear": person_summary.clear_job, "undo": person_summary.undo_all}.get(action)
+    if fn is None:
+        raise HTTPException(404, "Unknown action")
+    try:
+        return fn()
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/persons/{person_id}/optimize-undo")
+def optimize_faces_undo_person(person_id: int):
+    import person_summary
+    try:
+        person_summary.undo_person(person_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"status": "undone", "person_id": person_id}
 
 class SetPrimaryFaceRequest(BaseModel):
     face_id: int
@@ -1274,6 +1473,195 @@ def get_face_crop(face_id: int):
     return FileResponse(path, media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=86400"})
 
+
+# ---------------- FACE QUALITY AND BLUR FINDER ----------------
+def _best_face_per_person():
+    """ {person_id: visible face with the highest quality} (covering index idx_faces_person_quality);
+    {} while the Face quality switch is off, so the cards stay as in 1.03."""
+    from face_quality import flag
+    if not flag("face_quality"):
+        return {}
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT f.person_id, f.id, MAX(f.quality) AS q FROM faces f JOIN files fl ON fl.id = f.file_id "
+            "WHERE f.person_id IS NOT NULL AND f.is_angle = 0 AND f.quality IS NOT NULL AND fl.is_deleted = 0 "
+            "GROUP BY f.person_id").fetchall()
+    return {r["person_id"]: r["id"] for r in rows}
+
+
+def _require_flag(name):
+    from face_quality import flag
+    if not flag(name):
+        raise HTTPException(409, f"Switched off in Configuration ({name})")
+
+
+@app.get("/api/face-quality/blurry-faces")
+def get_blurry_faces(page: int = 1, page_size: int = 60):
+    """Blurry faces review, newest first, one page at a time."""
+    _require_flag("face_quality")
+    page, page_size = max(1, page), min(max(1, page_size), 200)
+    with get_conn() as conn:
+        total = conn.execute(
+            "SELECT COUNT(*) c FROM faces f JOIN files fl ON fl.id = f.file_id "
+            "WHERE f.blur_state = 1 AND f.is_angle = 0 AND fl.is_deleted = 0").fetchone()["c"]
+        rows = conn.execute(
+            "SELECT f.id AS face_id, f.file_id, f.sharpness, f.quality, f.confidence, f.bbox, f.person_id, "
+            "p.name AS person_name, fl.file_type, fl.true_datetime FROM faces f "
+            "JOIN files fl ON fl.id = f.file_id LEFT JOIN persons p ON p.id = f.person_id "
+            "WHERE f.blur_state = 1 AND f.is_angle = 0 AND fl.is_deleted = 0 "
+            "ORDER BY f.id DESC LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size)).fetchall()
+    return {"total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
+
+
+@app.post("/api/faces/{face_id}/not-blurry")
+def post_face_not_blurry(face_id: int):
+    """The user says this face is fine: blur_state 2 is never changed by a threshold or a scoring run."""
+    _require_flag("face_quality")
+    with get_conn() as conn:
+        cur = conn.execute("UPDATE faces SET blur_state = 2 WHERE id = ?", (face_id,))
+    if not cur.rowcount:
+        raise HTTPException(404, "Face not found")
+    return {"status": "ok", "face_id": face_id, "blur_state": 2}
+
+
+class BlurThresholds(BaseModel):
+    face: Optional[float] = None
+
+
+@app.get("/api/face-quality/thresholds")
+def get_blur_thresholds():
+    from face_quality import get_thresholds, FACE_BLUR_DEFAULT
+    return {**get_thresholds(), "face_default": FACE_BLUR_DEFAULT}
+
+
+@app.post("/api/face-quality/thresholds")
+def post_blur_thresholds(body: BlurThresholds):
+    from face_quality import set_thresholds
+    try:
+        return set_thresholds(face=body.face)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/face-quality/job/{kind}/status")
+def get_face_quality_job(kind: str):
+    import face_quality
+    if kind != "faces":
+        raise HTTPException(404, "Unknown job")
+    return face_quality.job_status(kind)
+
+
+@app.post("/api/face-quality/job/{kind}/{action}")
+def post_face_quality_job(kind: str, action: str):
+    """Score an existing library's faces from their stored crops."""
+    import face_quality
+    if kind != "faces" or action not in ("start", "pause"):
+        raise HTTPException(404, "Unknown job or action")
+    if action == "start":
+        return face_quality.start_job(kind)
+    return face_quality.pause_job(kind)
+
+
+@app.post("/api/files/{file_id}/enhance")
+def enhance_file(file_id: int, strength: str = "medium"):
+    """Sharpen. makes a candidate version for the user to check (Keep / Discard), from the newest
+    kept version or the original; nothing is imported, so no new photo, faces or duplicates.
+ strength=deblur is the AI motion deblur; it also needs the ai_deblur switch and the downloaded model."""
+    _require_flag("blur_finder")
+    import layers
+    if (strength or "").lower() == "deblur":
+        import deblur
+        _require_flag("ai_deblur")
+        if not deblur.model_present():
+            raise HTTPException(409, "The AI deblur model is not downloaded (Configuration, AI deblur)")
+    try:
+        return layers.make_candidate(file_id, strength)
+    except FileNotFoundError:
+        raise HTTPException(404, "The original file is not on disk (drive unplugged?)")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# Rotate (no switch). angle = clockwise degrees; base = the version on screen (default the newest kept).
+@app.post("/api/files/{file_id}/rotate")
+def rotate_file(file_id: int, angle: int = 90, base: str = None):
+    import layers
+    try:
+        return layers.make_rotation(file_id, angle, base)
+    except FileNotFoundError:
+        raise HTTPException(404, "The original file is not on disk (drive unplugged?)")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# ---------------- AI deblur model (downloaded once, on the user's click) ----------------
+@app.get("/api/deblur/model")
+def get_deblur_model():
+    import deblur
+    return deblur.model_status()
+
+
+@app.post("/api/deblur/model/download")
+def post_deblur_model_download():
+    """The only network call of AI deblur; fixed address, size and SHA-256 checked."""
+    _require_flag("ai_deblur")
+    import deblur
+    return deblur.download_model()
+
+
+# ---------------- enhanced versions (layers) ----------------
+@app.get("/api/files/{file_id}/layers")
+def get_file_layers(file_id: int):
+    import layers
+    r = layers.list_layers(file_id)
+    if r is None:
+        raise HTTPException(404, "File not found")
+    return r
+
+
+@app.post("/api/files/{file_id}/layers/show")
+def set_file_layer_show(file_id: int, body: dict):
+    import layers
+    return layers.set_show(file_id, bool(body.get("enhanced", True)))
+
+
+@app.get("/api/layers/{layer_id}/image")
+def get_layer_image(layer_id: int):
+    import layers
+    p = layers.layer_image_path(layer_id)
+    if not p:
+        raise HTTPException(404, "Version not found")
+    return FileResponse(p, media_type="image/jpeg")
+
+
+@app.get("/api/layers/{layer_id}/thumbnail")
+def get_layer_thumbnail(layer_id: int):
+    import layers
+    p = layers.layer_thumbnail_path(layer_id)
+    if not p:
+        raise HTTPException(404, "Version not found")
+    return FileResponse(p, media_type="image/jpeg")
+
+
+@app.post("/api/layers/{layer_id}/{action}")
+def post_layer_action(layer_id: int, action: str):
+    import layers
+    if action not in ("keep", "discard"):
+        raise HTTPException(404, "Unknown action")
+    r = layers.keep(layer_id) if action == "keep" else layers.discard(layer_id)
+    if not r:
+        raise HTTPException(409, "This version is no longer waiting for a choice")
+    return r
+
+
+@app.delete("/api/layers/{layer_id}")
+def delete_layer(layer_id: int):
+    import layers
+    r = layers.bin_layer(layer_id)
+    if not r:
+        raise HTTPException(404, "Version not found")
+    return r
+
 @app.get("/api/files/{file_id}/faces")
 def get_file_faces(file_id: int):
     """
@@ -1292,6 +1680,7 @@ def get_file_faces(file_id: int):
         rows = conn.execute(
             # Hidden angle faces are not listed; each main face says how many it stands for.
             "SELECT f.id, f.person_id, p.name AS person_name, "
+            "f.blur_state, "  # The panel marks blurry faces (NULL = not scored)
             "(SELECT COUNT(*) FROM faces a WHERE a.video_group_id = f.id AND a.is_angle = 1) AS hidden_angles "
             "FROM faces f LEFT JOIN persons p ON p.id = f.person_id "
             "WHERE f.file_id = ? AND f.is_angle = 0 ORDER BY f.id", (file_id,)
@@ -1700,7 +2089,8 @@ class BulkEditRequest(BulkSelection):
 def _resolve_bulk_selection(conn, body: BulkSelection):
     from bulk_edit import resolve_selection
     wheres = [_gallery_where(g.year, g.start_date, g.end_date, g.q, g.person_logic, g.file_type,
-                             g.persons, g.locations, g.events, g.no_location) for g in body.groups]
+                             g.persons, g.locations, g.events, g.no_location)
+              for g in body.groups]
     return resolve_selection(conn, body.file_ids, wheres, body.exclude_ids)
 
 @app.post("/api/files/bulk-preview")
@@ -1905,6 +2295,8 @@ def delete_memory(memory_id: int):
 try:
     from bin_management import purge_expired
     purge_expired()
+    from layers import purge_stale_candidates  # Undecided Sharpen results
+    purge_stale_candidates()
 except Exception as e:
     print(f"[startup] Bin auto-purge check failed (server starting normally regardless): {e}")
 

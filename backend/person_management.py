@@ -85,7 +85,7 @@ def rename_person(person_id, new_name):
             if not existing["representative_face_id"]:
                 sample = conn.execute(
                     # A visible face only (not a hidden video angle)
-                    "SELECT id FROM faces WHERE person_id = ? AND is_angle = 0 ORDER BY confidence DESC LIMIT 1",
+                    "SELECT id FROM faces WHERE person_id = ? AND is_angle = 0 ORDER BY " + _fallback_order() + " LIMIT 1",
                     (target_id,)
                 ).fetchone()
                 if sample:
@@ -132,6 +132,12 @@ def set_primary_face(person_id, face_id):
     return True
 
 
+def _fallback_order():
+    """Best quality first while the Face quality switch is on; else highest confidence (1.03)."""
+    from face_quality import flag
+    return "quality IS NULL, quality DESC, confidence DESC" if flag("face_quality") else "confidence DESC"
+
+
 def get_person_faces(person_id):
     with get_conn() as conn:
         rows = conn.execute("""
@@ -144,6 +150,31 @@ def get_person_faces(person_id):
     return [dict(r) for r in rows]
 
 
+def get_person_faces_page(person_id, page=1, page_size=60, view="all"):
+    """One page of a person's visible faces. view "best": representative faces first, then by quality."""
+    page, page_size = max(1, int(page)), min(max(1, int(page_size)), 500)
+    order = ("f.is_rep DESC, f.quality IS NULL, f.quality DESC, fl.true_datetime DESC, f.id DESC" if view == "best"
+             else "fl.true_datetime DESC, f.id DESC")
+    with get_conn() as conn:
+        total = conn.execute(
+            "SELECT COUNT(*) c FROM faces f JOIN files fl ON fl.id = f.file_id "
+            "WHERE f.person_id = ? AND fl.is_deleted = 0 AND f.is_angle = 0", (person_id,)).fetchone()["c"]
+        reps = conn.execute("SELECT COUNT(*) c FROM faces WHERE person_id = ? AND is_angle = 0 AND is_rep = 1",
+                            (person_id,)).fetchone()["c"]
+        rows = conn.execute(f"""
+            SELECT f.id as face_id, f.file_id, f.confidence, fl.true_datetime, fl.file_type,
+                   p.representative_face_id, f.is_rep, f.quality, COALESCE(f.slimmed, 0) AS slimmed
+            FROM faces f JOIN files fl ON fl.id = f.file_id JOIN persons p ON p.id = f.person_id
+            WHERE f.person_id = ? AND fl.is_deleted = 0 AND f.is_angle = 0
+            ORDER BY {order} LIMIT ? OFFSET ?
+        """, (person_id, page_size, (page - 1) * page_size)).fetchall()
+        person = conn.execute("SELECT representative_face_id, optimized_at FROM persons WHERE id = ?",
+                              (person_id,)).fetchone()
+    return {"total": total, "representatives": reps, "page": page, "page_size": page_size, "view": view,
+            "representative_face_id": person["representative_face_id"] if person else None,
+            "optimized_at": person["optimized_at"] if person else None, "items": [dict(r) for r in rows]}
+
+
 def _reassign_primary_if_needed(conn, person_id, removed_face_id):
     person = conn.execute("SELECT representative_face_id FROM persons WHERE id = ?",
                           (person_id,)).fetchone()
@@ -151,7 +182,8 @@ def _reassign_primary_if_needed(conn, person_id, removed_face_id):
         return
     replacement = conn.execute(
         # Visible faces only
-        "SELECT id FROM faces WHERE person_id = ? AND id != ? AND is_angle = 0 ORDER BY confidence DESC LIMIT 1",
+        "SELECT id FROM faces WHERE person_id = ? AND id != ? AND is_angle = 0 ORDER BY " + _fallback_order()
+        + " LIMIT 1",
         (person_id, removed_face_id)
     ).fetchone()
     new_primary = replacement["id"] if replacement else None
@@ -322,6 +354,8 @@ def delete_face_and_similar(face_id, threshold=CASCADE_DELETE_THRESHOLD, verbose
         ).fetchone()
     if not target:
         return {"deleted_primary": False, "cascaded": []}
+    if target["embedding"] is None:  # A slimmed face has nothing to compare: delete it alone
+        return {"deleted_primary": delete_face(face_id), "cascaded": []}
 
     target_person_id = target["person_id"]
     target_embedding = np.frombuffer(target["embedding"], dtype=np.float32)
@@ -345,6 +379,7 @@ def delete_face_and_similar(face_id, threshold=CASCADE_DELETE_THRESHOLD, verbose
                 "SELECT f.id, f.embedding, p.name FROM faces f "
                 "JOIN persons p ON p.id = f.person_id "
                 "WHERE f.id != ? AND f.person_id IS NOT NULL AND f.is_angle = 0 "  # Angles go with their main
+                "AND f.embedding IS NOT NULL "  # Slimmed faces are never compared
                 "AND (f.person_id != ? OR ? IS NULL)",
                 (face_id, target_person_id, target_person_id)
             ).fetchall()

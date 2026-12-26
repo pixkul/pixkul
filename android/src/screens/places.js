@@ -16,6 +16,9 @@
     map: {
       loaded: false, leafletMap: null, clusterGroup: null,
       persons: [], locations: [], personLogic: "and",
+      // countriesLayer holds the country bubbles; clusterGroup clusters the place groups;
+      // result = the last map answer (its persons / person_logic go with every number that opens photos).
+      countriesLayer: null, result: null, groups: [],
     },
   };
 
@@ -69,14 +72,118 @@
   // Map view
   // ==================================================================
 
-  function makePinIcon(precise) {
+  // colour by placement; a group of several places gets a badge with their number.
+  const placementOf = (p) => p.placement || (p.precise ? "gps" : "country");
+  const PLACEMENT_NOTE = {
+    gps: "GPS position",
+    city: "Typed place, shown at its city",
+    country: "Typed place, only at the country centre: correct its name to place it",
+  };
+  function makePinIcon(placement, places) {
+    const cls = { gps: "places-pin-precise", city: "places-pin-city", country: "places-pin-approx" }[placement];
     return window.L.divIcon({
       className: "",
-      html: precise
-        ? '<div class="places-pin-dot places-pin-precise"></div>'
-        : '<div class="places-pin-dot places-pin-approx"></div>',
-      iconSize: [16, 16],
+      html: `<div class="places-pin-dot ${cls}${places > 1 ? " places-pin-group" : ""}">${places > 1 ? places : ""}</div>`,
+      iconSize: places > 1 ? [24, 24] : [16, 16],
     });
+  }
+
+  // a circle of several place groups: number = photos inside, colour = the place needing most attention.
+  const RANK = { gps: 0, city: 1, country: 2 };
+  function clusterIcon(cluster) {
+    const gs = cluster.getAllChildMarkers().map((m) => m.options.group);
+    const photos = gs.reduce((a, g) => a + g.photo_count, 0);
+    const worst = gs.map((g) => g.placement).reduce((a, b) => (RANK[b] > RANK[a] ? b : a), "gps");
+    const d = Math.round(Math.min(60, 32 + Math.log10(Math.max(1, photos)) * 12));
+    return window.L.divIcon({
+      className: "",
+      html: `<div class="places-cluster places-cluster-${worst}" style="width:${d}px;height:${d}px">${compact(photos)}</div>`,
+      iconSize: [d, d],
+    });
+  }
+
+  // pins at the same position (to about 1 m) are one group.
+  function groupPins(pins) {
+    const byKey = new Map();
+    const rank = { country: 2, city: 1, gps: 0 };
+    for (const p of pins || []) {
+      const k = `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`;
+      if (!byKey.has(k)) byKey.set(k, { lat: p.lat, lon: p.lon, pins: [], photo_count: 0, placement: "gps", country: p.country });
+      const g = byKey.get(k);
+      g.pins.push(p);
+      g.photo_count += p.photo_count;
+      if (rank[placementOf(p)] > rank[g.placement]) g.placement = placementOf(p);
+    }
+    return [...byKey.values()].map((g) => { g.pins.sort((a, b) => b.photo_count - a.photo_count); return g; });
+  }
+
+  // a "pin" for the sheet from several places (a group, a country): opens all of them.
+  function sheetPinFor(title, pins) {
+    const lastSeen = pins.map((p) => p.last_seen || "").sort().pop() || null;
+    return {
+      location_text: title,
+      locations: pins.map((p) => p.location_text),
+      photo_count: pins.reduce((a, p) => a + p.photo_count, 0),
+      last_seen: lastSeen,
+      precise: pins.every((p) => placementOf(p) === "gps"),
+      places: pins.length > 1 ? pins : null,
+    };
+  }
+
+  function openPlaces(title, locationTexts) {
+    const set = new Set(locationTexts);
+    const pins = ((state.map.result && state.map.result.pins) || []).filter((p) => set.has(p.location_text));
+    openLocationSheet(sheetPinFor(title, pins));
+  }
+
+  function zoomToCountry(code) {
+    const pts = state.map.groups.filter((g) => g.country === code).map((g) => [g.lat, g.lon]);
+    if (!pts.length) return;
+    const m = state.map.leafletMap;
+    m.closePopup();
+    // Close the list so the map gets the room; zoom at least to 4 so the places (not the bubbles) show.
+    containerEl.querySelector("#placesCountryList").classList.add("hidden");
+    containerEl.querySelector("#placesCountryToggle").textContent = "By country ▾";
+    m.invalidateSize();
+    const b = window.L.latLngBounds(pts);
+    const z = pts.length === 1 ? 7 : Math.max(4, Math.min(8, m.getBoundsZoom(b, false, window.L.point(30, 30))));
+    m.setView(b.getCenter(), z);
+  }
+
+  // zoomed out -> country bubbles; zoomed in -> place groups.
+  function applyZoomLayers() {
+    const m = state.map.leafletMap;
+    if (!m || !state.map.countriesLayer) return;
+    const showCountries = m.getZoom() <= 3 && ((state.map.result && state.map.result.countries) || []).length > 0;
+    if (showCountries) {
+      if (m.hasLayer(state.map.clusterGroup)) m.removeLayer(state.map.clusterGroup);
+      if (!m.hasLayer(state.map.countriesLayer)) m.addLayer(state.map.countriesLayer);
+    } else {
+      if (m.hasLayer(state.map.countriesLayer)) m.removeLayer(state.map.countriesLayer);
+      if (!m.hasLayer(state.map.clusterGroup)) m.addLayer(state.map.clusterGroup);
+    }
+  }
+
+  const compact = (n) => (n >= 10000 ? `${Math.round(n / 1000)}K` : n.toLocaleString());
+
+  function renderCountryList() {
+    const host = containerEl.querySelector("#placesCountryList");
+    const btn = containerEl.querySelector("#placesCountryToggle");
+    const countries = (state.map.result && state.map.result.countries) || [];
+    btn.classList.toggle("hidden", countries.length === 0);
+    host.innerHTML = countries.map((c, i) => `
+      <div class="places-country-row">
+        <button class="places-country-name" data-i="${i}">${escapeHtml(c.name)}</button>
+        <span class="places-country-places">${c.location_count} place${c.location_count === 1 ? "" : "s"}</span>
+        <button class="places-count-link" data-i="${i}">${c.photo_count.toLocaleString()}</button>
+      </div>`).join("");
+    host.querySelectorAll(".places-country-name").forEach((b) => b.addEventListener("click", () => {
+      zoomToCountry(countries[Number(b.dataset.i)].code);
+    }));
+    host.querySelectorAll(".places-count-link").forEach((b) => b.addEventListener("click", () => {
+      const c = countries[Number(b.dataset.i)];
+      openPlaces(c.name, c.locations);
+    }));
   }
 
   async function ensureMapLoaded() {
@@ -87,8 +194,15 @@
         attribution: "&copy; OpenStreetMap contributors",
         maxZoom: 18,
       }).addTo(state.map.leafletMap);
-      state.map.clusterGroup = window.L.markerClusterGroup();
+      // circles that split when tapped (zoom to their places); they cluster the place groups, so
+      // same-position places stay one marker, and the number is photos.
+      state.map.clusterGroup = window.L.markerClusterGroup({
+        maxClusterRadius: 60, showCoverageOnHover: false, zoomToBoundsOnClick: true, spiderfyOnMaxZoom: true,
+        iconCreateFunction: clusterIcon,
+      });
+      state.map.countriesLayer = window.L.layerGroup();
       state.map.leafletMap.addLayer(state.map.clusterGroup);
+      state.map.leafletMap.on("zoomend", applyZoomLayers);
       setTimeout(() => state.map.leafletMap.invalidateSize(), 0);
     }
     if (state.map.loaded) return;
@@ -105,17 +219,37 @@
         hasFilter ? { persons: state.map.persons, locations: state.map.locations, personLogic: state.map.personLogic } : null
       );
       state.map.clusterGroup.clearLayers();
+      state.map.countriesLayer.clearLayers();
+      state.map.result = result;
+      state.map.groups = groupPins(result.pins);
       const bounds = [];
-      for (const pin of result.pins || []) {
-        const marker = window.L.marker([pin.lat, pin.lon], { icon: makePinIcon(pin.precise) });
-        marker.on("click", () => openLocationSheet(pin));
+      // one marker per position; a group opens all of its places.
+      for (const g of state.map.groups) {
+        const marker = window.L.marker([g.lat, g.lon], { icon: makePinIcon(g.placement, g.pins.length), group: g }); // group for clusterIcon()
+        marker.on("click", () => openLocationSheet(g.pins.length === 1
+          ? g.pins[0] : sheetPinFor(`${g.pins.length} places`, g.pins)));
         state.map.clusterGroup.addLayer(marker);
-        bounds.push([pin.lat, pin.lon]);
+        bounds.push([g.lat, g.lon]);
       }
+      // country bubbles with the photo total. tap -> straight into the country (no popup).
+      for (const c of result.countries || []) {
+        const size = Math.round(Math.min(52, 26 + Math.log10(Math.max(1, c.photo_count)) * 7));
+        const bubble = window.L.marker([c.lat, c.lon], {
+          icon: window.L.divIcon({
+            className: "",
+            html: `<div class="places-country-bubble" style="width:${size}px;height:${size}px">${compact(c.photo_count)}</div>`,
+            iconSize: [size, size],
+          }),
+        });
+        bubble.on("click", () => zoomToCountry(c.code));
+        state.map.countriesLayer.addLayer(bubble);
+      }
+      renderCountryList();
       if (bounds.length > 0) {
         state.map.leafletMap.fitBounds(bounds, { padding: [30, 30], maxZoom: hasFilter ? 12 : 6 });
       }
       state.map.loaded = true;
+      applyZoomLayers();
       if ((result.pins || []).length === 0) {
         statusEl.textContent = hasFilter ? "No pins match that filter." : "No located photos yet.";
       } else {
@@ -261,7 +395,8 @@
     const page = Math.floor(sheet.items.length / PIN_PAGE_SIZE) + 1;
     // same filter as the pin (place + @persons with AND/OR); fetchGallery passes person_logic through unchanged.
     sheet.loadingPage = window.PixKulAPI.fetchGallery({
-      locations: [sheet.pin.location_text], persons: sheet.persons, person_logic: sheet.personLogic,
+      // a group or a country opens all of its places (pin.locations).
+      locations: sheet.pin.locations || [sheet.pin.location_text], persons: sheet.persons, person_logic: sheet.personLogic,
     }, page, PIN_PAGE_SIZE)
       .then((result) => {
         if (token !== sheet.token) return 0;
@@ -312,9 +447,11 @@
     sheet.page = 0;
     sheet.loadingPage = null;
     sheet.removed = 0;
-    // snapshot the map's @person search for this pin's list
-    sheet.persons = snapshot ? [...snapshot.persons] : [...state.map.persons];
-    sheet.personLogic = snapshot ? snapshot.personLogic : state.map.personLogic;
+    // snapshot the map's @person search for this pin's list: the persons and AND/OR that produced
+    // the map answer (what its numbers count)
+    const shown = state.map.result || {};
+    sheet.persons = snapshot ? [...snapshot.persons] : [...(shown.persons || state.map.persons)];
+    sheet.personLogic = snapshot ? snapshot.personLogic : (shown.person_logic || state.map.personLogic);
     const overlay = document.createElement("div");
     overlay.id = "placesLocationSheet";
     overlay.className = "people-edit-overlay";
@@ -325,10 +462,14 @@
             <div style="font-size:15px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
               ${escapeHtml(pin.location_text)}
             </div>
+            <!-- placement note per place; a group lists each place below -->
             <div class="muted" style="font-size:12px; color:#999; margin-top:2px;">
               <span id="placesSheetCount">${pin.photo_count} photo${pin.photo_count === 1 ? "" : "s"}</span> &middot; last seen ${formatDate(pin.last_seen)}
-              ${pin.precise ? "" : " &middot; approximate position"}
+              ${pin.places ? "" : (pin.precise ? "" : ` &middot; ${escapeHtml(PLACEMENT_NOTE[placementOf(pin)])}`)}
             </div>
+            ${pin.places ? `<div class="places-sheet-places">${pin.places.map((p) => `
+              <div class="places-sheet-place"><span class="places-pin-dot ${{ gps: "places-pin-precise", city: "places-pin-city", country: "places-pin-approx" }[placementOf(p)]}"></span>
+                ${escapeHtml(p.location_text)} &middot; ${p.photo_count} photo${p.photo_count === 1 ? "" : "s"}</div>`).join("")}</div>` : ""}
           </div>
           <button class="icon-btn places-sheet-close" title="Close">✕</button>
         </div>
@@ -435,11 +576,20 @@
           </div>
           <div id="placesMapFilterChip" class="gallery-filter-row"></div>
           <div id="placesMapStatus" class="status-text"></div>
+          <!-- By country list (same totals as the bubbles; numbers open the photos). -->
+          <button id="placesCountryToggle" class="places-country-toggle hidden">By country ▾</button>
+          <div id="placesCountryList" class="places-country-list hidden"></div>
           <div id="placesMapHost" class="places-map-host"></div>
         </div>
       `;
 
       wireMapSearchInput();
+      // show / hide the By country list.
+      container.querySelector("#placesCountryToggle").addEventListener("click", () => {
+        const list = container.querySelector("#placesCountryList");
+        const open = list.classList.toggle("hidden") === false;
+        container.querySelector("#placesCountryToggle").textContent = open ? "By country ▴" : "By country ▾";
+      });
 
       initialized = true;
       ensureMapLoaded();

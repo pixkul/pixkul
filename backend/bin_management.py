@@ -206,6 +206,10 @@ def purge_file(file_id, verbose=True):
                 if verbose:
                     print(f"  [bin] Could not delete file on disk for file_id={file_id}: {e}")
 
+    # The photo's enhanced versions go with it.
+    from layers import purge_for_file
+    purge_for_file(file_id)
+
     with get_conn() as conn:
         conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
 
@@ -245,6 +249,10 @@ def purge_expired(days=30, verbose=True):
             if purge_file(row["id"], verbose=verbose):
                 purged += 1
 
+    # Binned enhanced versions follow the same 30-day rule.
+    from layers import purge_expired_layers
+    purge_expired_layers(days)
+
     if verbose and purged:
         print(f"  [bin] Auto-purged {purged} file(s) past the {days}-day mark.")
     return purged
@@ -260,4 +268,7 @@ def purge_all_binned(verbose=True):
     for fid in file_ids:
         if purge_file(fid, verbose=verbose):
             purged += 1
+    # Empty Bin also removes binned enhanced versions (counted with the files).
+    from layers import purge_all_binned_layers
+    purged += purge_all_binned_layers()
     return purged

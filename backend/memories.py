@@ -230,6 +230,10 @@ def _build_video_from_rows(memory_id, file_rows, title, effect_overrides=None,
     """
     effect_overrides = effect_overrides or {}
     video_audio_choices = video_audio_choices or {}
+    # A photo with a kept enhanced version uses the version it shows (Show: Enhanced / Original).
+    import layers
+    file_rows = [dict(r, current_path=layers.shown_path(r["id"], r["current_path"]))
+                 if r["file_type"] == "image" else r for r in file_rows]
 
     print(f"[memories] Starting build '{title}' ({len(file_rows)} file(s))...")
     _update_memory_row(memory_id, status="processing")

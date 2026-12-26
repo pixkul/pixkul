@@ -1,5 +1,10 @@
+// Registers the QrScan plugin. A pixkul://connect link (the phone's camera scanned the desktop QR code) is handed to
+// QrScanPlugin.onLink() from onCreate (app started by the link) and onNewIntent (app already open).
 package com.pixkul.uploader;
 
+// Intent and Uri for pixkul://connect links.
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
@@ -9,7 +14,9 @@ public class MainActivity extends BridgeActivity {
   public void onCreate(Bundle savedInstanceState) {
     registerPlugin(PhotoAccessPlugin.class);
     registerPlugin(TvModePlugin.class);
+    registerPlugin(QrScanPlugin.class);
     super.onCreate(savedInstanceState);
+    handleLink(getIntent()); // started by a pixkul://connect link
     getOnBackPressedDispatcher().addCallback(this, backPressedCallback);
     if (getBridge() != null && getBridge().getWebView() != null) {
       getBridge().getWebView().getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -24,6 +31,22 @@ public class MainActivity extends BridgeActivity {
       // Reloading forces a fresh navigation that starts AFTER the
       // corrected setting is in place, so it actually takes effect.
       getBridge().getWebView().reload();
+    }
+  }
+
+  // a pixkul://connect link while the app is already open (launchMode singleTask).
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    handleLink(intent);
+  }
+
+  // only pixkul://connect is passed on; app.js checks the address inside before using it.
+  private void handleLink(Intent intent) {
+    if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+    Uri data = intent.getData();
+    if (data != null && "pixkul".equals(data.getScheme()) && "connect".equals(data.getHost())) {
+      QrScanPlugin.onLink(data.toString());
     }
   }
 

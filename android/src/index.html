@@ -38,6 +38,8 @@
         <label for="serverUrlInput" class="people-edit-label">PixKul server address</label>
         <input id="serverUrlInput" type="text" class="people-name-input" placeholder="http://192.168.x.x:8000 or http://your-computer.local:8000" data-tv-focusable tabindex="0" />
         <div class="settings-row" style="margin-top:10px;">
+          <!-- connect by scanning the QR code shown on the PixKul computer -->
+          <button id="scanQrBtn" data-tv-focusable tabindex="0">Scan QR code</button>
           <button id="testConnectionBtn" data-tv-focusable tabindex="0">Test Connection</button>
           <button id="saveSettingsBtn" class="primary" data-tv-focusable tabindex="0">Save</button>
         </div>
@@ -49,6 +51,7 @@
   <div id="noServerScreen" class="center-screen hidden">
     <p>Set your PixKul server address first.</p>
     <button id="goToSettingsBtn" class="primary" data-tv-focusable tabindex="0">Open Settings</button>
+    <button id="noServerScanQrBtn" data-tv-focusable tabindex="0">Scan QR code</button>
   </div>
 
   <main id="screenHost">

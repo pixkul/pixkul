@@ -110,7 +110,7 @@ osacompile -o "PixKul Installer.app" installer.applescript
 #    osacompile alone leaves none, so without this step the version only
 #    exists as text in the welcome dialog, not as real, inspectable
 #    metadata (visible in Finder -> Get Info). The version is read from
-#    PixKul_src/VERSION (1.03 in the full-commented kit, 1.04 in the
+#    PixKul_src/VERSION (1.05 in the full-commented kit, 1.06 in the
 #    distributed kit), so it always matches the package it ships in.
 VER=$(head -n 1 PixKul_src/VERSION)
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VER" \

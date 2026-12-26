@@ -1,5 +1,8 @@
 import { useState, useEffect } from "react";
-import { mediaUrl, thumbnailUrl, regenerateFaces, setTrueDate, saveLocation, saveEventText, fetchFeatureFlags } from "../api"; // saveEventText
+import { thumbnailUrl, regenerateFaces, setTrueDate, saveLocation, saveEventText, fetchFeatureFlags,
+  originalMediaUrl } from "../api";
+import PlaceSuggestions from "./PlaceSuggestions";
+import LayerViewer from "./LayerViewer";
 import PhotoFacesPanel from "./PhotoFacesPanel";
 import VideoRescanPanel from "./VideoRescanPanel";
 import { useBackButtonClose } from "../hooks/useBackButtonClose";
@@ -21,8 +24,8 @@ function formatMakeModel(make, model) {
 
 // onLocationChanged lets the parent update its item after a location save.
 // onEventChanged, when given (Gallery only), shows the event-name tag and
-// makes it editable.
-export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onViewPerson, onFacesChanged, onDateChanged, onLocationChanged, onEventChanged }) {
+// makes it editable. onLayersChanged tells the parent a photo's versions changed.
+export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onViewPerson, onFacesChanged, onDateChanged, onLocationChanged, onEventChanged, onLayersChanged }) {
   const playable = usePlayableVideo(item); // src only once the video can play
   const [regenerating, setRegenerating] = useState(false);
   const [regenerateMessage, setRegenerateMessage] = useState(null);
@@ -32,6 +35,7 @@ export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onVi
   const closeFaces = useBackButtonClose(showFaces, () => setShowFaces(false));
   const [showRescanOptions, setShowRescanOptions] = useState(false);
   const [highDetailRescanEnabled, setHighDetailRescanEnabled] = useState(false);
+  const [blurFinderEnabled, setBlurFinderEnabled] = useState(false);
   const [editingDate, setEditingDate] = useState(false);
   const [dateInputValue, setDateInputValue] = useState("");
   const [dateSaveBusy, setDateSaveBusy] = useState(false);
@@ -47,6 +51,7 @@ export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onVi
   useEffect(() => {
     fetchFeatureFlags().then((flags) => {
       setHighDetailRescanEnabled(flags?.high_detail_rescan?.enabled ?? false);
+      setBlurFinderEnabled(flags?.blur_finder?.enabled ?? false);
     }).catch(() => {});
   }, []);
 
@@ -183,7 +188,8 @@ export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onVi
               </div>
             )
           ) : (
-            <img key={item.id} src={mediaUrl(item.id)} alt="" style={{ maxHeight: "80vh", maxWidth: "90vw" }} />
+            // versions, Sharpen / Enhance again and Keep / Discard live in the picture area.
+            <LayerViewer key={item.id} item={item} blurFinderEnabled={blurFinderEnabled} onLayersChanged={onLayersChanged} />
           )}
         </div>
 
@@ -200,7 +206,7 @@ export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onVi
           <div className="lightbox-filename-row">
             {item.filename && <span className="lightbox-filename" title={item.filename}>{item.filename}</span>}
             <a
-              href={mediaUrl(item.id)}
+              href={originalMediaUrl(item.id) /* always the original file */}
               target="_blank"
               rel="noopener noreferrer"
               className="lightbox-open-original"
@@ -306,6 +312,8 @@ export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onVi
               </button>
               <button className="lightbox-date-cancel" onClick={() => setEditingLocation(false)}>Cancel</button>
               {locationSaveError && <div className="lightbox-date-error">{locationSaveError}</div>}
+              {/* Offline "Did you mean"; a pick only fills the box. */}
+              <PlaceSuggestions value={locationInputValue} onPick={setLocationInputValue} />
             </div>
           )}
           {makeModelLabel && <div className="lightbox-makemodel">{makeModelLabel}</div>}
@@ -323,6 +331,7 @@ export default function Lightbox({ item, onClose, onPrev, onNext, onDelete, onVi
               ))}
             </div>
           )}
+          {/* Sharpen moved into <LayerViewer> (candidate, Keep / Discard) */}
           {regenerateMessage && <div className="lightbox-regenerate-message">{regenerateMessage}</div>}
           {showRescanOptions && (
             <div className="lightbox-rescan-options">

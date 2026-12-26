@@ -149,6 +149,21 @@ def _run_migrations(conn):
         ("faces", "frame_index", "INTEGER"),
         ("faces", "video_group_id", "INTEGER"),
         ("faces", "is_angle", "INTEGER DEFAULT 0"),
+        # Face quality and blur finder; NULL = not scored.
+        ("faces", "sharpness", "REAL"),
+        ("faces", "quality", "REAL"),
+        ("faces", "yaw", "REAL"),
+        ("faces", "blur_state", "INTEGER"),
+        ("files", "sharpness", "REAL"),
+        # Optimize faces.
+        ("persons", "optimized_at", "TEXT"),
+        ("persons", "faces_at_optimize", "INTEGER"),
+        ("faces", "is_rep", "INTEGER DEFAULT 0"),
+        ("faces", "slimmed", "INTEGER DEFAULT 0"),
+        # 1 = show the newest kept enhanced version (default), 0 = show the original.
+        ("files", "show_enhanced", "INTEGER DEFAULT 1"),
+        # Kept version a face was found on (NULL = the original).
+        ("faces", "source_layer_id", "INTEGER"),
         ("memories", "status", "TEXT DEFAULT 'pending'"),
         ("memories", "error_message", "TEXT"),
         ("memories", "updated_at", "TIMESTAMP"),
@@ -162,6 +177,25 @@ def _run_migrations(conn):
     # Created here, not in SCHEMA, because the columns only exist after the migration above.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person_visible ON faces(person_id, is_angle, file_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_video_group ON faces(video_group_id)")
+    # Best-quality face per person without reading the faces rows (embeddings).
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person_quality ON faces(person_id, is_angle, quality, file_id)")
+    # Summary of optimized people and the paged "Best faces" view.
+    conn.execute("""CREATE TABLE IF NOT EXISTS person_prototypes (
+        person_id INTEGER NOT NULL, k INTEGER NOT NULL, centroid BLOB NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (person_id, k))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person_rep ON faces(person_id, is_angle, is_rep, quality)")
+    # Enhanced versions of a photo (layers); see layers.py.
+    conn.execute("""CREATE TABLE IF NOT EXISTS file_layers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'enhanced',
+        path TEXT, sha256 TEXT, strength TEXT, source TEXT, status TEXT NOT NULL DEFAULT 'candidate',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, binned_at TIMESTAMP)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_file_layers_file ON file_layers(file_id, status)")
+    # Rotation and face scan state of a version. Added here, after the CREATE TABLE above, so a new
+    # library (no file_layers yet when the migrations list runs) gets them too.
+    for column, coltype in (("rotation", "INTEGER DEFAULT 0"), ("face_scan", "TEXT")):
+        if not _column_exists(conn, "file_layers", column):
+            conn.execute(f"ALTER TABLE file_layers ADD COLUMN {column} {coltype}")
+            print(f"[db] Migrated: added column file_layers.{column}")
 
     conn.execute("""
         UPDATE memories SET status = 'failed',

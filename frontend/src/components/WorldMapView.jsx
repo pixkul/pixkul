@@ -1,6 +1,10 @@
-import { useState, useEffect, useRef } from "react";
-import { MapContainer, TileLayer, CircleMarker, Tooltip, useMap } from "react-leaflet";
+import { useState, useEffect, useRef, useMemo } from "react";
+import { MapContainer, TileLayer, Tooltip, useMap, Marker, useMapEvents } from "react-leaflet";
+import L from "leaflet"; // divIcon for badges and country bubbles (no image icons)
 import "leaflet/dist/leaflet.css";
+// Circles that split. The plugin extends the global L, which leaflet's own build sets, so it is imported after it.
+import "leaflet.markercluster";
+import "leaflet.markercluster/dist/MarkerCluster.css";
 import { fetchMapLocations, fetchSearchSuggestions, thumbnailUrl } from "../api";
 
 /*
@@ -14,12 +18,10 @@ import { fetchMapLocations, fetchSearchSuggestions, thumbnailUrl } from "../api"
   is fetched externally, the same way Immich and PhotoPrism's own map
   views work.
 
-  Uses CircleMarker (SVG-based) rather than Leaflet's default Marker --
-  deliberately, since the default Marker's image-based icon is a
-  well-known source of broken-icon bugs under bundlers like Vite unless
-  specially configured. CircleMarker sidesteps that entirely and also
-  matches the same precise/approximate visual distinction already used
-  elsewhere in the app.
+  Never uses Leaflet's default image icon: it is a well-known source
+  of broken-icon bugs under bundlers like Vite unless specially
+  configured. Pins and circles are CSS-drawn divIcons instead, so
+  they can be clustered.
 
   Uses the exact same @/# token trigger pattern as SmartQueryPanel and
   SearchBar for consistency across all three search surfaces in the app.
@@ -55,6 +57,140 @@ function MapResizeHandler() {
   return null;
 }
 
+// How a place is positioned. Older servers send no placement: precise = GPS, else country centre.
+const placementOf = (p) => p.placement || (p.precise ? "gps" : "country");
+// Pin colours are in styles.css (.map-pin-gps / -city / -country).
+const PLACEMENT_NOTE = {
+  gps: "GPS position",
+  city: "Typed place, shown at its city",
+  country: "Typed place, only at the country centre: correct its name to place it",
+};
+// Pins closer than about 1 m are one group (same position = drawn on top of each other).
+const groupKey = (p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`;
+function groupPins(pins) {
+  const byKey = new Map();
+  for (const p of pins || []) {
+    const k = groupKey(p);
+    if (!byKey.has(k)) byKey.set(k, { key: k, lat: p.lat, lon: p.lon, pins: [], photo_count: 0 });
+    const g = byKey.get(k);
+    g.pins.push(p);
+    g.photo_count += p.photo_count;
+  }
+  const rank = { country: 2, city: 1, gps: 0 };
+  return [...byKey.values()].map((g) => {
+    g.pins.sort((a, b) => b.photo_count - a.photo_count);
+    // A group needing attention shows it: country centre > city > GPS.
+    g.placement = g.pins.map(placementOf).reduce((a, b) => (rank[b] > rank[a] ? b : a), "gps");
+    g.country = g.pins[0].country;
+    return g;
+  });
+}
+const compact = (n) => (n >= 10000 ? `${Math.round(n / 1000)}K` : n.toLocaleString());
+
+// The clustered layer. Tooltips are plain HTML (Leaflet's own), so text is escaped here.
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const RANK = { country: 2, city: 1, gps: 0 };
+const worstOf = (placements) => placements.reduce((a, b) => (RANK[b] > RANK[a] ? b : a), "gps");
+// One pin per position (a group of places): size by photos, badge = number of places at that spot.
+function pinIcon(g) {
+  const merged = g.pins.length > 1;
+  const d = merged ? Math.round(Math.min(40, Math.max(30, 12 + Math.sqrt(g.photo_count) * 4)))
+    : Math.round(Math.min(32, 12 + Math.sqrt(g.photo_count) * 4));
+  return L.divIcon({
+    className: "map-pin-wrap",
+    html: `<div class="map-pin map-pin-${g.placement}${merged ? " map-pin-merged" : ""}" style="width:${d}px;height:${d}px">${merged ? g.pins.length : ""}</div>`,
+    iconSize: [d, d],
+  });
+}
+// A circle of several groups: number = photos inside; colour = the place needing most attention inside.
+function clusterIcon(cluster) {
+  const gs = cluster.getAllChildMarkers().map((m) => m.options.group);
+  const photos = gs.reduce((a, g) => a + g.photo_count, 0);
+  const d = Math.round(Math.min(64, 32 + Math.log10(Math.max(1, photos)) * 12));
+  return L.divIcon({
+    className: "map-cluster-wrap",
+    html: `<div class="map-cluster map-cluster-${worstOf(gs.map((g) => g.placement))}" style="width:${d}px;height:${d}px">${compact(photos)}</div>`,
+    iconSize: [d, d],
+  });
+}
+// A pin's tooltip: every place of the group with its count and placement note.
+function groupTooltip(g) {
+  const merged = g.pins.length > 1;
+  const first = g.pins[0];
+  const rows = g.pins.slice(0, 8).map((p) => `<div class="map-tooltip-place">${merged ? esc(p.location_text) : `<strong>${esc(p.location_text)}</strong>`}
+    <div>${p.photo_count} photo(s)${p.last_seen ? ` · last taken ${esc(p.last_seen.slice(0, 10))}` : ""}</div>
+    <div class="world-map-tooltip-approx map-note-${placementOf(p)}">${PLACEMENT_NOTE[placementOf(p)]}</div></div>`).join("");
+  return `<div class="world-map-tooltip-inner">${first.sample_file_id ? `<img src="${thumbnailUrl(first.sample_file_id)}" alt="" />` : ""}<div>
+    ${merged ? `<strong>${g.pins.length} places · ${g.photo_count.toLocaleString()} photo(s)</strong>` : ""}${rows}
+    ${g.pins.length > 8 ? `<div>+ ${g.pins.length - 8} more</div>` : ""}</div></div>`;
+}
+function clusterTooltip(cluster) {
+  const pins = cluster.getAllChildMarkers().flatMap((m) => m.options.group.pins).sort((a, b) => b.photo_count - a.photo_count);
+  const photos = pins.reduce((a, p) => a + p.photo_count, 0);
+  return `<div class="map-cluster-tip"><strong>${pins.length} places · ${photos.toLocaleString()} photo(s)</strong>
+    ${pins.slice(0, 6).map((p) => `<div><span class="map-key map-key-${placementOf(p)}"></span>${esc(p.location_text)} · ${p.photo_count}</div>`).join("")}
+    ${pins.length > 6 ? `<div>+ ${pins.length - 6} more</div>` : ""}<div class="map-cluster-tip-hint">Click to zoom in</div></div>`;
+}
+
+// The place groups in one cluster layer; shown when zoomed in (country bubbles take over at zoom <= 3).
+function PlaceClusters({ groups, visible, onOpen }) {
+  const map = useMap();
+  const layerRef = useRef(null);
+  const openRef = useRef(onOpen);
+  openRef.current = onOpen;
+  if (!layerRef.current) {
+    layerRef.current = L.markerClusterGroup({
+      maxClusterRadius: 60,
+      showCoverageOnHover: false,
+      spiderfyOnMaxZoom: true,
+      zoomToBoundsOnClick: true, // click = zoom to its places, so the circle splits
+      iconCreateFunction: clusterIcon,
+    });
+    layerRef.current.on("clustermouseover", (e) => {
+      e.layer.bindTooltip(clusterTooltip(e.layer), { direction: "top", offset: [0, -12] }).openTooltip();
+    });
+    layerRef.current.on("clustermouseout", (e) => e.layer.closeTooltip());
+  }
+  useEffect(() => {
+    const layer = layerRef.current;
+    layer.clearLayers();
+    layer.addLayers(groups.map((g) => {
+      const m = L.marker([g.lat, g.lon], { icon: pinIcon(g), group: g });
+      m.bindTooltip(groupTooltip(g), { direction: "top", offset: [0, -10] });
+      // The Gallery keeps the map's @person search (and its AND/OR); a group opens all of its places.
+      m.on("click", () => openRef.current(g.pins.map((p) => p.location_text)));
+      return m;
+    }));
+  }, [groups]);
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (visible) map.addLayer(layer); else map.removeLayer(layer);
+    return () => { map.removeLayer(layer); };
+  }, [map, visible]);
+  return null;
+}
+
+// Reports the map's zoom so the view can switch between country bubbles and places.
+function ZoomWatcher({ onZoom }) {
+  const map = useMapEvents({ zoomend: () => onZoom(map.getZoom()) });
+  useEffect(() => { onZoom(map.getZoom()); }, [map, onZoom]);
+  return null;
+}
+
+// Runs "zoom to these points" requests from the bubbles and the By country list.
+function MapCommander({ command }) {
+  const map = useMap();
+  useEffect(() => {
+    if (!command || !command.points || !command.points.length) return;
+    map.closePopup();
+    // Zoom at least to 4, so the places (not the country bubbles) show.
+    const b = L.latLngBounds(command.points);
+    const z = command.points.length === 1 ? 7 : Math.max(4, Math.min(8, map.getBoundsZoom(b, false, L.point(40, 40))));
+    map.setView(b.getCenter(), z);
+  }, [command, map]);
+  return null;
+}
+
 export default function WorldMapView({ onViewInGallery }) {
   const [personTokens, setPersonTokens] = useState([]);
   const [locationTokens, setLocationTokens] = useState([]);
@@ -69,6 +205,19 @@ export default function WorldMapView({ onViewInGallery }) {
 
   const inputRef = useRef(null);
   const debounceRef = useRef(null);
+  // Map zoom (bubbles at <= 3) and zoom requests from bubbles / the By country list.
+  const [zoom, setZoom] = useState(2);
+  const [zoomCommand, setZoomCommand] = useState(null);
+  const groups = useMemo(() => groupPins(result ? result.pins : []), [result]);
+  const totalPhotos = useMemo(() => groups.reduce((a, g) => a + g.photo_count, 0), [groups]);
+
+  // Every number opens exactly its places, with the @persons and AND/OR that made this map.
+  const openPlaces = (locations) => onViewInGallery({
+    locations, persons: result?.persons || personTokens, person_logic: result?.person_logic || personLogic,
+  });
+  const zoomToCountry = (code) => setZoomCommand({
+    points: groups.filter((g) => g.country === code).map((g) => [g.lat, g.lon]),
+  });
 
   // Identical logic to SearchBar.jsx's parseActive -- finds whichever
   // of @ or # occurs LAST in the text and treats everything after it
@@ -190,15 +339,38 @@ export default function WorldMapView({ onViewInGallery }) {
 
           {result && (
             <p className="world-map-footnote">
-              {result.pins.length} distinct location(s) shown
+              {/* Totals and the colour key; the numbers follow the map's search. */}
+              {totalPhotos.toLocaleString()} photo(s) in {result.pins.length} place(s)
+              {(result.countries || []).length > 0 && <> in {result.countries.length} countr{result.countries.length === 1 ? "y" : "ies"}</>}
               {result.unplaced_count > 0 && (
                 <> — {result.unplaced_count} location(s) couldn't be placed (no GPS data and no
                 recognizable country in the location text)</>
               )}
-              . Click any pin to view those photos in Gallery. Map tiles are loaded from
-              OpenStreetMap and require an internet connection — everything else in PixKul,
-              including all photo and location data, stays fully local.
+              . <span className="map-key map-key-gps" /> GPS <span className="map-key map-key-city" /> typed, at its
+              city <span className="map-key map-key-country" /> typed, country centre only (correct its name).
+              Zoomed out, each country is one bubble: click it to zoom in. Nearby places are one circle with the
+              number of photos: click it and it splits until each place shows. Click a pin or a number in the list to view those
+              photos in Gallery. Map tiles are loaded from OpenStreetMap and require an internet connection —
+              everything else in PixKul, including all photo and location data, stays fully local.
             </p>
+          )}
+
+          {/* By country list; follows the map's search; numbers open the photos. */}
+          {result && (result.countries || []).length > 0 && (
+            <div className="map-country-list">
+              <div className="map-country-list-head">By country</div>
+              {result.countries.map((c) => (
+                <div key={c.code || "unknown"} className="map-country-row">
+                  <button className="map-country-name" title="Zoom to this country" onClick={() => zoomToCountry(c.code)}>
+                    {c.name}
+                  </button>
+                  <span className="map-country-places">{c.location_count} place{c.location_count === 1 ? "" : "s"}</span>
+                  <button className="map-count-link" title="Show these photos in Gallery" onClick={() => openPlaces(c.locations)}>
+                    {c.photo_count.toLocaleString()}
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 
@@ -211,37 +383,28 @@ export default function WorldMapView({ onViewInGallery }) {
                   url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
                   attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                 />
-                {result.pins.map((p, i) => (
-                  <CircleMarker
-                    key={i}
-                    center={[p.lat, p.lon]}
-                    radius={Math.min(16, 6 + Math.sqrt(p.photo_count) * 2)}
-                    pathOptions={p.precise
-                      ? { color: "#fff", weight: 1.5, fillColor: "#4da3ff", fillOpacity: 0.85 }
-                      : { color: "#fff", weight: 1.5, fillColor: "#f0ad4e", fillOpacity: 0.6, dashArray: "2 2" }}
-                    // Opening a pin keeps the map's @person search and its AND/OR, so the Gallery shows the
-                    // photos the pin counts. #location tokens only select pins; the pin itself is the place.
-                    eventHandlers={{ click: () => onViewInGallery({
-                      locations: [p.location_text], persons: personTokens, person_logic: personLogic,
-                    }) }}
-                  >
-                    <Tooltip>
-                      <div className="world-map-tooltip-inner">
-                        {p.sample_file_id && <img src={thumbnailUrl(p.sample_file_id)} alt="" />}
-                        <div>
-                          <strong>{p.location_text}</strong>
-                          <div>{p.photo_count} photo(s)</div>
-                          {p.last_seen && <div>Last taken: {p.last_seen.slice(0, 10)}</div>}
-                          {!p.precise && (
-                            <div className="world-map-tooltip-approx">
-                              Approximate (country-level) — no exact GPS data
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </Tooltip>
-                  </CircleMarker>
-                ))}
+                <ZoomWatcher onZoom={setZoom} />
+                <MapCommander command={zoomCommand} />
+                {/* Zoomed out -> one bubble per country with its photo total. */}
+                {zoom <= 3 && (result.countries || []).map((c) => {
+                  const size = Math.round(Math.min(56, 26 + Math.log10(Math.max(1, c.photo_count)) * 7));
+                  return (
+                    <Marker
+                      key={`c-${c.code || "unknown"}`}
+                      position={[c.lat, c.lon]}
+                      icon={L.divIcon({
+                        className: "map-country-bubble-wrap",
+                        html: `<div class="map-country-bubble" style="width:${size}px;height:${size}px">${compact(c.photo_count)}</div>`,
+                        iconSize: [size, size],
+                      })}
+                      eventHandlers={{ click: () => zoomToCountry(c.code) }} // straight into the country
+                    >
+                      <Tooltip>{c.name}: {c.photo_count.toLocaleString()} photo(s) in {c.location_count} place(s) · click to zoom in</Tooltip>
+                    </Marker>
+                  );
+                })}
+                {/* Zoomed in -> circles that split (one marker per group of places on one spot). */}
+                <PlaceClusters groups={groups} visible={zoom > 3} onOpen={openPlaces} />
               </MapContainer>
             </div>
           )}

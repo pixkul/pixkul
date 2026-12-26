@@ -2,7 +2,9 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { VariableSizeList as List } from "react-window";
 import { fetchGallery, fetchTimeline, thumbnailUrl, mediaUrl, deleteMedia, fetchNetworkInfo, fetchGallerySummary, fetchShowThumbnailTags, uploadFiles,
   bulkPreview, undoEdit,
+  fetchFeatureFlags,
 } from "../api";
+import PhoneQrCode from "./PhoneQrCode";
 import BulkEditBar from "./BulkEditBar";
 import TimelineScrubber from "./TimelineScrubber";
 import SearchBar from "./SearchBar";
@@ -74,6 +76,9 @@ export default function Gallery({
   // Fetched once; if detection fails (lan_ip comes back null), the
   // banner just doesn't render rather than showing broken info.
   const [networkInfo, setNetworkInfo] = useState(null);
+  const [phoneQrOn, setPhoneQrOn] = useState(false); // switch phone_qr_code
+  const [showPhoneQr, setShowPhoneQr] = useState(false);
+  const [showIp, setShowIp] = useState(false); // switch show_ip_address
   const [networkBannerDismissed, setNetworkBannerDismissed] = useState(false);
   const [networkCopied, setNetworkCopied] = useState(false);
   const [summary, setSummary] = useState(null);
@@ -86,6 +91,10 @@ export default function Gallery({
 
   useEffect(() => {
     fetchNetworkInfo().then(setNetworkInfo).catch(() => {});
+    fetchFeatureFlags().then((f) => {
+      setPhoneQrOn(!!(f && f.phone_qr_code && f.phone_qr_code.enabled));
+      setShowIp(!!(f && f.show_ip_address && f.show_ip_address.enabled));
+    }).catch(() => {});
     fetchGallerySummary().then(setSummary).catch(() => {});
   }, []);
   // Lazy-initialized from externalFilter (if present) rather than
@@ -707,6 +716,7 @@ export default function Gallery({
                 + (slideshowStartId === item.id ? " thumb-cell-slideshow-start" : "")
                 + (isSelected ? " thumb-cell-memory-selected" : "")
                 + (isBulk ? " thumb-cell-bulk-selected" : "")
+                + (item.layer_count > 0 ? " thumb-cell-layered" : "")
               }
               data-id={item.id} /* drag-rectangle hit test */
               style={{ width: cellSize, height: cellSize }} /* stretched to fill the row */
@@ -725,7 +735,14 @@ export default function Gallery({
               {inlinePlayingId === item.id ? (
                 <InlineVideo item={item} onEnded={() => setInlinePlayingId(null)}  />
               ) : (
-                <img src={thumbnailUrl(item.id)} loading="lazy" alt="" draggable={!selectMode}  />
+                <img src={thumbnailUrl(item.id, item.shown_layer_id)} loading="lazy" alt="" draggable={!selectMode} />
+              )}
+              {/* original + enhanced versions under one tile */}
+              {item.layer_count > 0 && (
+                <span className="thumb-layers-badge" title={`Original + ${item.layer_count} enhanced version${item.layer_count === 1 ? "" : "s"}: click to see them`}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"><path d="M12 3 2 8l10 5 10-5-10-5z" /><path d="m2 13 10 5 10-5" /><path d="m2 17.5 10 5 10-5" opacity=".6" /></svg>
+                  {item.layer_count + 1}
+                </span>
               )}
               {item.file_type === "video" && inlinePlayingId !== item.id && (
                 <button
@@ -801,9 +818,11 @@ export default function Gallery({
 
   return (
     <div className={"gallery-wrapper" + (selectMode ? " gallery-select-mode" : "") }>
-      {networkInfo && networkInfo.lan_ip && !networkBannerDismissed && (
+      {/* the banner shows the address only with "Show IP address" on; otherwise it only offers the QR code */}
+      {networkInfo && networkInfo.lan_ip && !networkBannerDismissed && (showIp || phoneQrOn) && (
         <div className="lan-access-banner">
-          <span>
+          {!showIp && <span>📶 Connect the PixKul phone app on the same WiFi by scanning the QR code.</span>}
+          {showIp && <span>
             📶 On the same WiFi? Open{" "}
             <strong>http://{networkInfo.lan_ip}:{networkInfo.port}</strong> on a
             phone or another computer.
@@ -815,8 +834,14 @@ export default function Gallery({
                 instead -- it stays the same regardless.
               </>
             )}
-          </span>
-          <button
+          </span>}
+          {/* QR code for the phone app */}
+          {phoneQrOn && (
+            <button className="lan-copy-btn" onClick={() => setShowPhoneQr((v) => !v)}>
+              {showPhoneQr ? "Hide QR code" : "Show QR code"}
+            </button>
+          )}
+          {showIp && <button
             className="lan-copy-btn"
             onClick={() => {
               const url = `http://${networkInfo.lan_ip}:${networkInfo.port}`;
@@ -844,8 +869,14 @@ export default function Gallery({
             }}
           >
             {networkCopied ? "Copied ✓" : "Copy"}
-          </button>
+          </button>} {/* Copy only with Show IP address on */}
           <button className="lan-dismiss-btn" onClick={() => setNetworkBannerDismissed(true)}>✕</button>
+        </div>
+      )}
+      {/* the QR code under the banner while "Show QR code" is pressed */}
+      {phoneQrOn && showPhoneQr && networkInfo && networkInfo.lan_ip && !networkBannerDismissed && (
+        <div className="lan-access-banner" style={{ display: "block" }}>
+          <PhoneQrCode showAddress={showIp} />
         </div>
       )}
       {summary && (
@@ -873,7 +904,7 @@ export default function Gallery({
             key={externalFilterVersion}
             initialFilters={filters}
             allowEventSearch /* *event* search is Gallery-only */
-            onSearch={(f) => { setJumpTargetYear(null); setFilters({ ...f, no_location: filters.no_location }); /* keep the toggle */ }}
+            onSearch={(f) => { setJumpTargetYear(null); setFilters({ ...f, no_location: filters.no_location }); /* keep the No location toggle */ }}
           />
         )}
         <button
@@ -1055,6 +1086,9 @@ export default function Gallery({
             setItems((prev) => prev.map((i) => (i.id === fileId ? { ...i, location_text: newLocation } : i)))
           }
           // passing this shows the event-name tag in this Lightbox.
+          onLayersChanged={(fileId, l) =>
+            setItems((prev) => prev.map((i) => (i.id === fileId ? { ...i, ...l } : i)))
+          }
           onEventChanged={(fileId, newEvent) =>
             setItems((prev) => prev.map((i) => (i.id === fileId ? { ...i, event_text: newEvent } : i)))
           }

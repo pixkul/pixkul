@@ -118,7 +118,13 @@ def _score(face, centre=None):
     is also confident and big enough (a crop of 80 px or more counts fully).
     """
     typical = float(face["emb"] @ centre) if centre is not None else 1.0
-    return typical * float(face["confidence"] or 0) * min(1.0, _width(face["bbox"]) / 80.0)
+    base = typical * float(face["confidence"] or 0) * min(1.0, _width(face["bbox"]) / 80.0)
+    if face.get("q_factor") is None:
+        return base  # Choice (Face quality switch off, or the face is not scored yet)
+    # With Face quality on, sharpness and head turn (q_factor) lead; a face must still look typical of the
+    # Group and be a confident detection (both gates reach 1.0 at 0.7); the score only breaks ties.
+    gate = min(1.0, max(0.0, typical) / 0.7) * min(1.0, float(face["confidence"] or 0) / 0.7)
+    return face["q_factor"] * gate + 0.001 * base
 
 
 def _centre(faces):
@@ -165,10 +171,14 @@ def link_video_faces(faces):
 
 
 def _load_video_faces(conn, file_id):
+    from face_quality import flag, quality, FACE_SHARP_GOOD
+    use_quality = flag("face_quality")
     rows = conn.execute(
         "SELECT f.id, f.embedding, f.bbox, f.confidence, f.person_id, f.frame_index, f.video_group_id, "
-        "f.is_angle, p.name AS person_name FROM faces f LEFT JOIN persons p ON p.id = f.person_id "
-        "WHERE f.file_id = ? ORDER BY f.id", (file_id,)).fetchall()
+        "f.is_angle, f.sharpness, f.yaw, "  # Sharpness and head turn for the main-face choice
+        "p.name AS person_name FROM faces f LEFT JOIN persons p ON p.id = f.person_id "
+        "WHERE f.file_id = ? AND f.embedding IS NOT NULL "  # Slimmed faces are left as they are
+        "ORDER BY f.id", (file_id,)).fetchall()
     faces = []
     for r in rows:
         v = np.frombuffer(r["embedding"], dtype=np.float32)
@@ -178,6 +188,9 @@ def _load_video_faces(conn, file_id):
         d["emb"] = v / nrm
         d["frame"] = r["frame_index"]
         d["named"] = bool(r["person_id"] is not None and r["person_name"] and not AUTO_NAME_RE.match(r["person_name"]))
+        # Never 0 (a blurry face can still be the only one); quality(..., 1, 80, yaw) = sharpness x head turn.
+        d["q_factor"] = (max(0.05, quality(r["sharpness"], 1.0, 80.0, r["yaw"]))
+                         if use_quality and r["sharpness"] is not None else None)
         faces.append(d)
     return faces
 
@@ -197,7 +210,7 @@ def _untagged_visible(faces, states=None):
     return n
 
 
-def plan_video(file_id, conn=None):
+def plan_video(file_id, conn=None, skip_persons=frozenset()):  # Skip_persons = optimized people
     """
     The carry-over rules for one video, computed
     without writing: returns {"changes": {face_id: [person_id, is_angle,
@@ -213,6 +226,7 @@ def plan_video(file_id, conn=None):
         if own:
             ctx.__exit__(None, None, None)
     new_state = {f["id"]: _state(f) for f in faces}
+    requalified = False  # Set when a main face moved to a sharper face
     conflicts = []
     groups_formed = faces_named = faces_hidden = 0
     for group in link_video_faces(faces):
@@ -224,18 +238,26 @@ def plan_video(file_id, conn=None):
             names = sorted({f["person_name"] for f in gf if f["named"]})
             conflicts.append({"file_id": file_id, "face_ids": [f["id"] for f in gf], "names": names})
             continue  # two names: nothing in the group changes
+        if len(named_ids) == 1 and named_ids[0] in skip_persons:
+            continue  # An optimized person is not reshuffled by the library run
         groups_formed += 1
         if len(named_ids) == 1:
             target = named_ids[0]
             own_faces = [f for f in gf if f["person_id"] == target]
             visible = [f for f in own_faces if not f["is_angle"]] or own_faces
+            # With Face quality on (every face scored), the sharpest of all the person's faces here may take
+            # over as main; the old main and its angles then point at it. person_id never changes.
+            requalify = all(f.get("q_factor") is not None for f in own_faces)
             c = _centre(gf)
-            main = max(visible, key=lambda f: _score(f, c))
+            main = max(own_faces if requalify else visible, key=lambda f: _score(f, c))
             if main["is_angle"]:
-                new_state[main["id"]] = [target, 0, main["video_group_id"]]
+                new_state[main["id"]] = [target, 0, main["id"] if requalify else main["video_group_id"]]
+                requalified = requalified or requalify
             for f in gf:
                 if f["person_id"] == target:
-                    continue  # already carries the name: untouched
+                    if requalify and f is not main:
+                        new_state[f["id"]] = [target, 1, main["id"]]  # Follows the new main face
+                    continue  # Already carries the name: untouched
                 new_state[f["id"]] = [target, 1, main["id"]]
                 faces_named += 1
                 if not f["is_angle"]:
@@ -255,12 +277,17 @@ def plan_video(file_id, conn=None):
                     new_state[f["id"]] = [target, 1, main["id"]]
                     if not f["is_angle"]:
                         faces_hidden += 1
-
+    if requalified:
+        # An angle that pointed at a face which is now itself an angle follows that face's new main.
+        for fid, st in new_state.items():
+            if st[1] and st[2] in new_state and new_state[st[2]][1] and new_state[st[2]][2] != st[2]:
+                new_state[fid] = [st[0], 1, new_state[st[2]][2]]
+    # One entry per person in this video. Every visible face of a person who has more than
     # one visible face here (named or "Person N") becomes a hidden angle of that person's best face. Only is_angle and
     # video_group_id change; person_id never does, so names and family-tree links are untouched.
     old_state = {f["id"]: _state(f) for f in faces}
     same_person_hidden = 0
-    for pid in sorted({st[0] for st in new_state.values() if st[0] is not None}):
+    for pid in sorted({st[0] for st in new_state.values() if st[0] is not None and st[0] not in skip_persons}):
         own_faces = [f for f in faces if new_state[f["id"]][0] == pid]
         for main_id, folded in _fold_same_person(own_faces, lambda f: new_state[f["id"]]):
             for f in folded:
@@ -354,7 +381,7 @@ def collapse_same_person(conn, file_id=None, person_id=None):
     return hidden
 
 
-def regroup_video(file_id, apply=True):
+def regroup_video(file_id, apply=True, skip_persons=frozenset()):  # Skip_persons (library run)
     """
     Plans one video and, with apply=True, writes the plan (faces of this
     file only) and makes every angle follow its main face. Main faces with
@@ -362,7 +389,7 @@ def regroup_video(file_id, apply=True):
     the plan's conflicts and stats.
     """
     with get_conn() as conn:
-        plan = plan_video(file_id, conn)
+        plan = plan_video(file_id, conn, skip_persons)
         if apply and plan["changes"]:
             conn.executemany(
                 "UPDATE faces SET person_id = ?, is_angle = ?, video_group_id = ? WHERE id = ? AND file_id = ?",
@@ -745,6 +772,11 @@ def _needs_clustering(file_id):
 def _run_job():
     from face_clustering import cluster_faces, _get_person_average_embeddings
     averages = None  # every person's average look, read once per run (not once per video)
+    from face_quality import flag  # Optimized people are left alone by the library run (Q3)
+    skip = frozenset()
+    if flag("optimize_faces"):
+        from person_summary import optimized_ids
+        skip = frozenset(optimized_ids())
     try:
         while True:
             with _lock:
@@ -757,12 +789,12 @@ def _run_job():
                 file_id = _job["remaining"][0]
                 dry_run, folder = _job["dry_run"], _job["folder"]
             if dry_run:
-                result = regroup_video(file_id, apply=False)
+                result = regroup_video(file_id, apply=False, skip_persons=skip)
                 changed = bool(result["stats"]["faces_named"] or result["stats"]["faces_hidden"])
             else:
                 with get_conn() as conn:
                     before = _face_states(conn, file_id)
-                result = regroup_video(file_id, apply=True)
+                result = regroup_video(file_id, apply=True, skip_persons=skip)
                 if _needs_clustering(file_id):
                     if averages is None:
                         averages = _get_person_average_embeddings()

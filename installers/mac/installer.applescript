@@ -4,7 +4,7 @@
 -- one item and nothing can be separated. A PixKul_src folder next to the .app
 -- is still accepted, for running a build straight from the source folder.
 
-property pixkulVersion : "1.04"
+property pixkulVersion : "1.06"
 
 -- ---------- Locate PixKul_src sitting next to this installer ----------
 -- Find this app's own folder without Finder: "container of" is a Finder

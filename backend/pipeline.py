@@ -276,6 +276,11 @@ def run_pipeline(source_dir=None, move_files=False, progress_callback=None):
     n = cluster_faces(progress=lambda done, tot: progress_callback and progress_callback("clustering", done, tot))
     print(f"  -> {n} new person cluster(s) formed for faces that did not match anyone existing")
     _report("clustering", n)
+    try:
+        from person_summary import after_import  # Keep optimized people's summary current
+        after_import()
+    except Exception as e:
+        print(f"  [optimize-faces] summary update skipped: {e}")
 
     print(f"\nPipeline finished in {time.time() - t0:.1f} seconds.")
     print_summary()

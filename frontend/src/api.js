@@ -96,7 +96,8 @@ export async function fetchGallery(params) {
   (params.events || []).forEach((ev) => { if (ev && ev.trim()) usp.append("event", ev); });
   // with_total lets later gallery pages skip the server's COUNT(*).
   // no_location = only files without a location.
-  ["q", "year", "start_date", "end_date", "page", "page_size", "person_logic", "file_type", "with_total", "no_location"].forEach((k) => {
+  ["q", "year", "start_date", "end_date", "page", "page_size", "person_logic", "file_type", "with_total",
+    "no_location"].forEach((k) => {
     const v = params[k];
     if (v !== "" && v != null) usp.append(k, v);
   });
@@ -159,6 +160,18 @@ export async function fetchMapLocations(persons, personLogic = "and", locations)
   return r.json();
 }
 
+// Offline spelling suggestions for a typed place (nothing is saved).
+export async function suggestPlaces(q, limit = 3) {
+  try {
+    const usp = new URLSearchParams({ q: q || "", limit: String(limit) });
+    const r = await fetch(`${BASE}/places/suggest?${usp.toString()}`);
+    if (!r.ok) return [];
+    return (await r.json()).suggestions || [];
+  } catch (e) {
+    return [];
+  }
+}
+
 export async function regenerateFaces(fileId, includePreviouslyDeleted = false, detSize = null) {
   const usp = new URLSearchParams({ include_previously_deleted: includePreviouslyDeleted });
   if (detSize) usp.append("det_size", detSize);
@@ -173,7 +186,9 @@ export async function fetchFileFaces(fileId) {
   return r.json();
 }
 
-export function thumbnailUrl(id) { return `${BASE}/thumbnail/${id}`; }
+// v = the shown enhanced version's id, so the browser cache refreshes when it changes.
+export function thumbnailUrl(id, v) { return v ? `${BASE}/thumbnail/${id}?v=${v}` : `${BASE}/thumbnail/${id}`; }
+export function originalMediaUrl(id) { return `${BASE}/media/${id}?original=1`; }
 export function mediaUrl(id) { return `${BASE}/media/${id}`; }
 
 // direct | ready | preparing | failed (asking starts a playback copy when needed).
@@ -774,4 +789,127 @@ export async function fetchExactBinStatus() {
   const r = await fetch(`${BASE}/duplicates/exact-bin/status`);
   if (!r.ok) throw new Error(`fetchExactBinStatus failed: ${r.status}`);
   return r.json();
+}
+
+// ---------------- face quality and blur finder ----------------
+async function jsonOrThrow(r, what) {
+  if (!r.ok) {
+    let detail = "";
+    try { detail = (await r.json()).detail || ""; } catch { /* not JSON */ }
+    throw new Error(`${what} failed: ${r.status}${detail ? " - " + detail : ""}`);
+  }
+  return r.json();
+}
+
+export async function fetchBlurryFaces(page = 1, pageSize = 60) {
+  return jsonOrThrow(await fetch(`${BASE}/face-quality/blurry-faces?page=${page}&page_size=${pageSize}`), "fetchBlurryFaces");
+}
+
+export async function markFaceNotBlurry(faceId) {
+  return jsonOrThrow(await fetch(`${BASE}/faces/${faceId}/not-blurry`, { method: "POST" }), "markFaceNotBlurry");
+}
+
+export async function fetchBlurThresholds() {
+  return jsonOrThrow(await fetch(`${BASE}/face-quality/thresholds`), "fetchBlurThresholds");
+}
+
+export async function saveBlurThresholds(values) {
+  return jsonOrThrow(await fetch(`${BASE}/face-quality/thresholds`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values),
+  }), "saveBlurThresholds");
+}
+
+export async function fetchQualityJob(kind) {
+  return jsonOrThrow(await fetch(`${BASE}/face-quality/job/${kind}/status`), "fetchQualityJob");
+}
+
+export async function startQualityJob(kind) {
+  return jsonOrThrow(await fetch(`${BASE}/face-quality/job/${kind}/start`, { method: "POST" }), "startQualityJob");
+}
+
+export async function pauseQualityJob(kind) {
+  return jsonOrThrow(await fetch(`${BASE}/face-quality/job/${kind}/pause`, { method: "POST" }), "pauseQualityJob");
+}
+
+// strength: light | medium | strong; the answer is a candidate (layer_id) to Keep or Discard.
+export async function enhanceFile(fileId, strength = "medium") {
+  return jsonOrThrow(await fetch(`${BASE}/files/${fileId}/enhance?strength=${strength}`, { method: "POST" }), "enhanceFile");
+}
+
+// angle = clockwise degrees; base = the version on screen (layer id or "original"); omitted = newest.
+export async function rotateFile(fileId, angle, base) {
+  const b = base === undefined || base === null ? "" : `&base=${encodeURIComponent(base)}`;
+  return jsonOrThrow(await fetch(`${BASE}/files/${fileId}/rotate?angle=${angle}${b}`, { method: "POST" }), "rotateFile");
+}
+
+// ---------------- enhanced versions (layers) ----------------
+export async function fetchLayers(fileId) {
+  return jsonOrThrow(await fetch(`${BASE}/files/${fileId}/layers`), "fetchLayers");
+}
+export async function setLayerShow(fileId, enhanced) {
+  return jsonOrThrow(await fetch(`${BASE}/files/${fileId}/layers/show`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enhanced }),
+  }), "setLayerShow");
+}
+export function layerImageUrl(layerId) { return `${BASE}/layers/${layerId}/image`; }
+export function layerThumbUrl(layerId) { return `${BASE}/layers/${layerId}/thumbnail`; }
+export async function keepLayer(layerId) {
+  return jsonOrThrow(await fetch(`${BASE}/layers/${layerId}/keep`, { method: "POST" }), "keepLayer");
+}
+export async function discardLayer(layerId) {
+  return jsonOrThrow(await fetch(`${BASE}/layers/${layerId}/discard`, { method: "POST" }), "discardLayer");
+}
+export async function deleteLayer(layerId) {
+  return jsonOrThrow(await fetch(`${BASE}/layers/${layerId}`, { method: "DELETE" }), "deleteLayer");
+}
+export async function restoreLayerFromBin(layerId) {
+  return jsonOrThrow(await fetch(`${BASE}/bin/layers/${layerId}/restore`, { method: "POST" }), "restoreLayerFromBin");
+}
+export async function purgeLayerFromBin(layerId) { return fetch(`${BASE}/bin/layers/${layerId}`, { method: "DELETE" }); }
+
+// ---------------- optimize faces ----------------
+export async function fetchPersonFacesPage(personId, { page = 1, pageSize = 60, view = "best" } = {}) {
+  return jsonOrThrow(await fetch(`${BASE}/persons/${personId}/faces?page=${page}&page_size=${pageSize}&view=${view}`),
+    "fetchPersonFacesPage");
+}
+
+export async function fetchOptimizeStatus() {
+  return jsonOrThrow(await fetch(`${BASE}/optimize-faces/status`), "fetchOptimizeStatus");
+}
+
+export async function startOptimize(action, { dryRun = true, personId = null } = {}) {
+  const usp = new URLSearchParams({ action, dry_run: dryRun ? "true" : "false" });
+  if (personId != null) usp.append("person_id", personId);
+  return jsonOrThrow(await fetch(`${BASE}/optimize-faces/start?${usp.toString()}`, { method: "POST" }), "startOptimize");
+}
+
+export async function optimizeAction(action) {
+  return jsonOrThrow(await fetch(`${BASE}/optimize-faces/${action}`, { method: "POST" }), "optimizeAction");
+}
+
+export async function undoOptimizePerson(personId) {
+  return jsonOrThrow(await fetch(`${BASE}/persons/${personId}/optimize-undo`, { method: "POST" }), "undoOptimizePerson");
+}
+
+export async function setOptimizeMinFaces(value) {
+  return jsonOrThrow(await fetch(`${BASE}/optimize-faces/min-faces`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }),
+  }), "setOptimizeMinFaces");
+}
+
+// ---------------- phone QR code ----------------
+export async function fetchPhoneQr() {
+  return jsonOrThrow(await fetch(`${BASE}/network-info/qr`), "fetchPhoneQr");
+}
+
+export function phoneQrSvgUrl() {
+  return `${BASE}/network-info/qr.svg`;
+}
+
+// ---------------- AI deblur model ----------------
+export async function fetchDeblurModel() {
+  return jsonOrThrow(await fetch(`${BASE}/deblur/model`), "fetchDeblurModel");
+}
+export async function downloadDeblurModel() {
+  return jsonOrThrow(await fetch(`${BASE}/deblur/model/download`, { method: "POST" }), "downloadDeblurModel");
 }

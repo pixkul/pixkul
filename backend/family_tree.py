@@ -429,6 +429,15 @@ def build_family_tree(root_person_id):
         parents |= parent_ids_of.get(pid, set())
         return parents
 
+    # Untagged co-parents (blood_pairs) as unit partners; tagged exes
+    # keep their own ex placement, so they are left out here.
+    coparent_of = {}
+    for a, b in blood_pairs:
+        if b in ex_spouse_of.get(a, set()) or b in spouse_of.get(a, set()):
+            continue
+        coparent_of.setdefault(a, set()).add(b)
+        coparent_of.setdefault(b, set()).add(a)
+
     for lvl in sorted(generation.keys()):
         people = generation[lvl]
         people_set = set(people)
@@ -448,6 +457,11 @@ def build_family_tree(root_person_id):
                 continue
             taken = {pid}
             spouse = [s for s in sorted(spouse_of.get(pid, set())) if free(s, taken)][:1]
+            # A child's two parents with no partner tag ("co-parent" edge)
+            # stand side by side too, so their couple line and the family's
+            # drop line never have to run past other cards.
+            if not spouse:
+                spouse = [s for s in sorted(coparent_of.get(pid, set())) if free(s, taken)][:1]
             taken.update(spouse)
             left = []
             for ex in sorted(ex_spouse_of.get(pid, set())):
@@ -467,19 +481,22 @@ def build_family_tree(root_person_id):
             units.append(unit)
             assigned.update(unit)
 
-        def unit_parent_barycenter(unit):
-            positions = [
-                position[parent_id]
-                for pid in unit
-                for parent_id in combined_parents_of(pid)
-                if parent_id in position
-            ]
-            return (sum(positions) / len(positions)) if positions else float("inf")
-
-        def unit_key(unit):
-            return (unit_parent_barycenter(unit), min(name_of(p) or "" for p in unit))
-
-        units.sort(key=unit_key)
+        # Units are grouped by family below: only one anchor member's parents
+        # place a unit, and siblings are chained only inside a family, so one
+        # couple's children never slide under another couple.
+        def unit_family(unit):
+            """The family a row unit hangs under = the parent set (already
+            placed in a row above) of ONE anchor member: the first blood member
+            (not an in-law, not an ex) with placed parents, else any member with
+            placed parents, else None. Returns a sorted tuple of parent ids or None.
+            Only the anchor counts, so a spouse's own parents never move the unit;
+            the spouse's line to them is drawn as a crossing (hop) by the frontend."""
+            ranked = sorted(unit, key=lambda p: (p in in_law_ids or p in ex_ids, unit.index(p)))
+            for pid in ranked:
+                placed = tuple(sorted(par for par in combined_parents_of(pid) if par in position))
+                if placed:
+                    return placed
+            return None
 
         def units_are_siblings(u1, u2):
             for a in u1:
@@ -488,20 +505,49 @@ def build_family_tree(root_person_id):
                         return True
             return False
 
-        final_units, placed_unit_ids = [], set()
-        for unit in units:
-            ukey = tuple(unit)
-            if ukey in placed_unit_ids:
+        # Group units by family. A unit with no placed parents joins the
+        # family of a sibling unit (brother/sister tag only), so tagged siblings
+        # still stand together; otherwise it stays family-less (sorted by name,
+        # after the families).
+        unit_fam = {tuple(u): unit_family(u) for u in units}
+        for u in sorted(units, key=lambda u: min(name_of(p) or "" for p in u)):
+            if unit_fam[tuple(u)] is not None:
                 continue
-            final_units.append(unit)
-            placed_unit_ids.add(ukey)
             for other in units:
-                okey = tuple(other)
-                if okey in placed_unit_ids:
+                fam = unit_fam[tuple(other)]
+                if fam is not None and units_are_siblings(u, other):
+                    unit_fam[tuple(u)] = fam
+                    break
+
+        def family_rank(fam):
+            # Families keep the left-to-right order of their parents
+            # (mean index of the parents in their rows; ties by parent ids so the
+            # order is the same on every reload). Family-less units last.
+            if fam is None:
+                return (1, 0.0, ())
+            return (0, sum(position[p] for p in fam) / len(fam), fam)
+
+        families = {}
+        for u in units:
+            families.setdefault(unit_fam[tuple(u)], []).append(u)
+
+        final_units = []
+        for fam in sorted(families, key=family_rank):
+            members = sorted(families[fam], key=lambda u: min(name_of(p) or "" for p in u))
+            # Sibling chaining only INSIDE one family group, so
+            # half-siblings stay together without pulling units across families.
+            placed_unit_ids = set()
+            for unit in members:
+                ukey = tuple(unit)
+                if ukey in placed_unit_ids:
                     continue
-                if units_are_siblings(unit, other):
-                    final_units.append(other)
-                    placed_unit_ids.add(okey)
+                final_units.append(unit)
+                placed_unit_ids.add(ukey)
+                for other in members:
+                    okey = tuple(other)
+                    if okey not in placed_unit_ids and units_are_siblings(unit, other):
+                        final_units.append(other)
+                        placed_unit_ids.add(okey)
 
         order[lvl] = [pid for unit in final_units for pid in unit]
         for i, pid in enumerate(order[lvl]):

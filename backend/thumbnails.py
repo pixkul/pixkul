@@ -129,6 +129,8 @@ def repair_missing_thumbnails():
     return fixed, failed
 
 
+
+
 def process_thumbnail_stage():
     rows = get_files_by_status("organized")
     count = 0

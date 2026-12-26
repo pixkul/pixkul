@@ -11,8 +11,11 @@ grouping key used everywhere else location data is aggregated):
   1. If any file in the group has real GPS coordinates (gps_lat/gps_lon),
      use the average of those -- a precise, real position.
   2. Otherwise (a manually-entered location, or GPS-derived text from
-     before reverse geocoding ran), fall back to that location's
-     COUNTRY-level centroid, extracted from location_text.
+     before reverse geocoding ran), the CITY named in the text when
+     the offline city list (place_lookup.py) has exactly one such place in
+     that country (and state, if typed) -- placement "city";
+  3. else that location's COUNTRY-level centroid, extracted from
+     location_text -- placement "country".
 
 The two location_text formats need different extraction strategies:
   - GPS-derived text (geocoding.py's _build_location_text) always ends
@@ -27,6 +30,7 @@ The two location_text formats need different extraction strategies:
 """
 
 from db import get_conn
+import place_lookup  # Offline city positions and country names
 
 # ISO 3166-1 alpha-2 code -> approximate country centroid (lat, lon).
 # Deliberately approximate (a country-level centroid, not a precise
@@ -94,6 +98,13 @@ def _country_centroid_from_text(location_text: str):
     last_segment = location_text.split(",")[-1].strip()
     if len(last_segment) == 2 and last_segment.upper() in COUNTRY_CENTROIDS:
         return COUNTRY_CENTROIDS[last_segment.upper()]
+    # The last part as any ISO code, "UK" or a country name; a country missing from the table above
+    # (e.g. LU, HR, VA) -> mean of that country's places in the offline city list.
+    code = place_lookup.country_code(location_text)
+    if code:
+        centre = COUNTRY_CENTROIDS.get(code) or place_lookup.country_centre(code)
+        if centre:
+            return centre
 
     lower_text = location_text.lower()
     for name, code in COUNTRY_NAME_ALIASES.items():
@@ -137,6 +148,7 @@ def get_map_locations(persons=None, person_logic="and", locations=None):
                        CASE WHEN f.location_is_manual = 1 OR (f.gps_lat = 0 AND f.gps_lon = 0)
                             THEN NULL ELSE f.gps_lon END AS gps_lon,
                        f.true_datetime,
+                       f.location_is_manual,  -- pin.manual (typed by hand)
                        ROW_NUMBER() OVER (
                            PARTITION BY f.location_text ORDER BY f.true_datetime DESC
                        ) AS rn
@@ -148,6 +160,7 @@ def get_map_locations(persons=None, person_logic="and", locations=None):
                    AVG(gps_lon) AS avg_lon,
                    COUNT(*) AS photo_count,
                    MAX(true_datetime) AS last_seen,
+                   MAX(COALESCE(location_is_manual, 0)) AS manual,
                    MAX(CASE WHEN rn = 1 THEN id END) AS last_seen_file_id
             FROM filtered
             GROUP BY location_text
@@ -161,12 +174,20 @@ def get_map_locations(persons=None, person_logic="and", locations=None):
         if d["avg_lat"] is not None and d["avg_lon"] is not None:
             lat, lon = d["avg_lat"], d["avg_lon"]
             precise = True
+            placement = "gps"
         else:
-            centroid = _country_centroid_from_text(d["location_text"])
-            if centroid is None:
-                unplaced_count += 1
-                continue
-            lat, lon = centroid
+            # The city named in the text when exactly one matches, else the country centre.
+            city = place_lookup.resolve(d["location_text"])
+            if city is not None:
+                lat, lon = city
+                placement = "city"
+            else:
+                centroid = _country_centroid_from_text(d["location_text"])
+                if centroid is None:
+                    unplaced_count += 1
+                    continue
+                lat, lon = centroid
+                placement = "country"
             precise = False
         pins.append({
             "location_text": d["location_text"],
@@ -176,12 +197,45 @@ def get_map_locations(persons=None, person_logic="and", locations=None):
             "photo_count": d["photo_count"],
             "last_seen": d["last_seen"],
             "sample_file_id": d["last_seen_file_id"],
+            # New, additive fields (older clients ignore them).
+            "placement": placement,
+            "manual": bool(d["manual"]),
+            "country": place_lookup.country_code(d["location_text"]),
         })
 
     return {
         "pins": pins,
+        "countries": _country_totals(pins),
         "unplaced_count": unplaced_count,
         "persons": persons or [],
         "person_logic": person_logic,
         "locations": locations or [],
     }
+
+
+def _country_totals(pins):
+    """One row per country from the (already filtered) pins: total photos, number of places, the exact
+    place texts (so a click can open exactly these photos in Gallery), and a position for the country bubble
+    (COUNTRY_CENTROIDS, else the photo-weighted mean of its pins). Pins with no recognised country are grouped
+    under code None ("Unknown"). Sorted by photo count, largest first."""
+    by = {}
+    for p in pins:
+        code = p.get("country")
+        c = by.setdefault(code, {"code": code, "name": place_lookup.country_name(code) if code else "Unknown",
+                                 "photo_count": 0, "location_count": 0, "locations": [], "_lat": 0.0, "_lon": 0.0})
+        c["photo_count"] += p["photo_count"]
+        c["location_count"] += 1
+        c["locations"].append(p["location_text"])
+        c["_lat"] += p["lat"] * p["photo_count"]
+        c["_lon"] += p["lon"] * p["photo_count"]
+    out = []
+    for code, c in by.items():
+        if code in COUNTRY_CENTROIDS:
+            c["lat"], c["lon"] = COUNTRY_CENTROIDS[code]
+        else:
+            n = c["photo_count"] or 1
+            c["lat"], c["lon"] = c["_lat"] / n, c["_lon"] / n
+        del c["_lat"], c["_lon"]
+        out.append(c)
+    out.sort(key=lambda c: (-c["photo_count"], c["name"]))
+    return out

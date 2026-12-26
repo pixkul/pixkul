@@ -4,7 +4,7 @@
 ; Run from the folder containing this file and PixKul_src\ alongside it.
 
 #define MyAppName "PixKul"
-#define MyAppVersion "1.04"
+#define MyAppVersion "1.06"
 #define MyAppPublisher "PixKul"
 #define MyAppExeName "run_server.bat"
 

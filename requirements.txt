@@ -16,3 +16,4 @@ scikit-learn>=1.4.0
 numpy>=1.26.0,<2.0.0
 reverse_geocoder>=1.5.1
 moviepy>=1.0.3,<2.0.0
+segno>=1.6.0

@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 // "Undo last bulk edit" section.
 import { fetchLastEdit, undoEdit } from "../api";
 import VideoFacesSettings from "./VideoFacesSettings";
+import FaceQualitySettings from "./FaceQualitySettings";
+import OptimizeFacesSettings from "./OptimizeFacesSettings";
 import {
   fetchRepositories, fetchRepositoryHealth, addRepository, activateRepository,
   deleteRepository, fetchInputDirectory, setInputDirectory, browseDirectory,
@@ -563,6 +565,10 @@ export default function ConfigurationTab() {
         </label>
         {/* Frames per video and the library re-scan of video faces */}
         <VideoFacesSettings />
+        {/* face quality and blur finder switches, thresholds and scoring runs */}
+        <FaceQualitySettings />
+        {/* optimize faces for people with many faces; free disk space */}
+        <OptimizeFacesSettings />
       </div>
 
       <div className="config-section">
@@ -696,6 +702,24 @@ export default function ConfigurationTab() {
             }}
           />
           Automatic upload from the Android app (off by default)
+        </label>
+        {/* QR code so the phone app connects by scanning instead of typing the address (own line, with a hint). */}
+        <p className="config-hint" style={{ marginTop: "14px" }}>
+          Connect the phone by scanning: press Show QR code in the Gallery's WiFi banner, then Scan QR code in the
+          PixKul app. A TV has no scanner: turn on Show IP address and type the address on the TV.
+        </p>
+        {/* "Show IP address" switch: the address beside the QR code and in the Gallery banner */}
+        <label className="config-checkbox-option">
+          <input
+            type="checkbox"
+            checked={featureFlags.show_ip_address?.enabled || false}
+            onChange={async (e) => {
+              const enabled = e.target.checked;
+              await setFeatureFlag("show_ip_address", enabled);
+              setFeatureFlags((prev) => ({ ...prev, show_ip_address: { ...prev.show_ip_address, enabled } }));
+            }}
+          />
+          Show IP address (off by default)
         </label>
       </div>
 

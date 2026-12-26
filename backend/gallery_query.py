@@ -17,6 +17,18 @@ EVENT_MAX_TOKENS = 5
 EVENT_MAX_LEN = 30
 
 
+def _exact_locations(locations):
+    """The tokens that are exactly some file's location_text (one query for all of them)."""
+    toks = sorted({l for l in (locations or []) if l and l.strip()})
+    if not toks:
+        return set()
+    marks = ",".join("?" for _ in toks)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT location_text FROM files WHERE location_text IN ({marks})", toks).fetchall()
+    return {r[0] for r in rows}
+
+
 def _event_like(pattern):
     """"john*marriage" -> "%john%marriage%" for LIKE ... ESCAPE '\\'.
     Literal %, _ and \\ are escaped first, then every * becomes %; the outer
@@ -74,12 +86,18 @@ def build_filtered_file_query(persons=None, locations=None, q=None,
                 params[key] = name
 
     loc_clauses = []
+    exact = _exact_locations(locations)
     for i, loc in enumerate(locations or []):
         if not loc or not loc.strip():
             continue
         key = f"loc_{i}"
-        loc_clauses.append(f"f.location_text LIKE :{key}")
-        params[key] = f"%{loc}%"
+        if loc in exact:
+            # A stored place text -> that place only (a Map number opens exactly its photos).
+            loc_clauses.append(f"f.location_text = :{key}")
+            params[key] = loc
+        else:
+            loc_clauses.append(f"f.location_text LIKE :{key}")
+            params[key] = f"%{loc}%"
     if loc_clauses:
         conditions.append("(" + " OR ".join(loc_clauses) + ")")
 

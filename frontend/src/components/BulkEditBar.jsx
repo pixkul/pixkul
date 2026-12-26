@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { bulkPreview, bulkEdit, fetchSearchSuggestions } from "../api";
+import PlaceSuggestions from "./PlaceSuggestions";
 
 // dialog wording per edit kind.
 const KIND_TEXT = {
@@ -95,6 +96,8 @@ function BulkEditDialog({ kind, buildSelection, onClose, onApplied }) {
             {suggestions.map((s) => <option key={s} value={s} />)}
           </datalist>
         )}
+        {/* Offline "Did you mean"; a pick only fills the box. */}
+        {kind === "location" && <PlaceSuggestions value={value} onPick={setValue} />}
         <p className="bulk-edit-summary">
           {info == null ? "Counting…" : (
             <>

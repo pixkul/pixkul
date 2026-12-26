@@ -51,7 +51,7 @@
   // this app's version. A constant because @capacitor/app (the plugin
   // that could read versionName at runtime) is not a dependency here; it must
   // equal versionName in android/app/build.gradle.
-  const APP_VERSION = "1.04";
+  const APP_VERSION = "1.06"; // app released with desktop 1.06
 
   function escapeHtml(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (

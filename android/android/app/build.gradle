@@ -10,10 +10,10 @@ android {
         // app version shown in Configuration > About PixKul. versionCode is the
         // version without the dot (1.04 -> 104), so every release is a strict increase.
         // Keep versionName equal to APP_VERSION in src/screens/configuration.js.
-        // Within one versionName the versionCode still rises with every published build
-        // (1.04 is published as 110), so a new APK always installs over the previous one.
-        versionCode 113
-        versionName "1.04"
+        // Within one versionName the versionCode still rises with every published build,
+        // so a new APK always installs over the previous one.
+        versionCode 117
+        versionName "1.06"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -69,6 +69,8 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // QR scanner (camera screen and decoder), Apache-2.0.
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

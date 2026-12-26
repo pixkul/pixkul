@@ -4,8 +4,8 @@
 
 PixKul Mobile is a Capacitor app: the screens are plain JavaScript in
 `src/`, and a small native plugin (`android-plugin/`) gives them access
-to the phone's photos and videos. The released 1.04 app (versionCode
-110) is built from this source with Android Studio, as described below.
+to the phone's photos and videos. The released 1.06 app (versionCode
+117) is built from this source with Android Studio, as described below.
 
 `setup.sh` (see Quick Start) automates the fiddliest manual steps:
 registering the plugin and editing the generated manifest and colors

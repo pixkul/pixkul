@@ -171,11 +171,27 @@ PixKul/
 └── data/                      auto-populated as you use the app
     ├── input/                 📥 drop source files here
     ├── db/                    SQLite database
+    ├── models/                optional: the AI deblur model, downloaded from Configuration
     └── repository/            organized Make/Model/YYYY/MM structure, plus
                                 __duplicates__/, __unresolved__/, __deleted__/,
                                 incoming/, and .repo_meta/ (thumbnails, face
                                 crops, memories)
 ```
+
+## Third-party model: AI deblur (optional)
+
+AI deblur (Configuration, "Face quality and blur finder", switch "AI deblur") uses the NAFNet motion-deblur model
+from the OpenCV model zoo. It is **not** part of PixKul or of any PixKul package. When the user clicks "Download the
+AI deblur model", PixKul downloads it once from
+`https://huggingface.co/opencv/deblurring_nafnet/resolve/main/deblurring_nafnet_2025may.onnx` into `data/models/`
+and accepts it only with this size and SHA-256:
+
+- size 91,736,251 bytes
+- SHA-256 `07263f416febecce10193dd648e950b22e397cf521eedab1a114ef77b2bc9587`
+
+Where that download is blocked, save the same file there by hand. The model is licensed under the MIT License,
+Copyright (c) 2022 megvii-model (https://github.com/megvii-research/NAFNet). It runs with onnxruntime, which is
+already in `requirements.txt`; nothing else is installed.
 
 ## More documentation
 

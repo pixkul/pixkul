@@ -45,6 +45,8 @@
     settingsStatus: document.getElementById("settingsStatus"),
     noServerScreen: document.getElementById("noServerScreen"),
     goToSettingsBtn: document.getElementById("goToSettingsBtn"),
+    scanQrBtn: document.getElementById("scanQrBtn"),
+    noServerScanQrBtn: document.getElementById("noServerScanQrBtn"),
     screenHost: document.getElementById("screenHost"),
     permissionScreen: document.getElementById("permissionScreen"),
     grantPermissionBtn: document.getElementById("grantPermissionBtn"),
@@ -538,6 +540,115 @@
     }
   });
 
+  // ==================================================================
+  // connect by scanning the QR code on the PixKul computer
+  // ==================================================================
+  const QrScan = window.Capacitor && window.Capacitor.Plugins ? window.Capacitor.Plugins.QrScan : null;
+
+  // Local network only: a QR (or link) pointing anywhere else is refused.
+  function isLocalAddress(host) {
+    const h = (host || "").toLowerCase();
+    if (h.endsWith(".local")) return true;
+    const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return false;
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if ([m[1], m[2], m[3], m[4]].some((x) => Number(x) > 255)) return false;
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+
+  // Returns {url, alt} or {error}. Only pixkul://connect?url=...&alt=...&v=1 is accepted.
+  function parsePixkulQr(text) {
+    const t = (text || "").trim();
+    if (!/^pixkul:\/\/connect\?/i.test(t)) return { error: "That is not a PixKul QR code." };
+    const params = new URLSearchParams(t.slice(t.indexOf("?") + 1));
+    const check = (raw) => {
+      if (!raw) return null;
+      let u;
+      try { u = new URL(raw); } catch (e) { return null; }
+      if (u.protocol !== "http:" || !isLocalAddress(u.hostname) || u.username || u.password) return null;
+      return `${u.protocol}//${u.host}`;
+    };
+    const url = check(params.get("url"));
+    const alt = check(params.get("alt"));
+    if (!url && !alt) return { error: "This QR code does not point to a computer on your home network, so it was not used." };
+    return { url: url || alt, alt: url ? alt : null };
+  }
+
+  async function testServer(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const r = await fetch(url + "/api/network-info", { method: "GET", signal: ctrl.signal });
+      return r.ok;
+    } catch (e) {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function connectFromQr(text) {
+    els.settingsPanel.classList.remove("hidden");
+    const parsed = parsePixkulQr(text);
+    if (parsed.error) {
+      els.settingsStatus.textContent = "✕ " + parsed.error;
+      return false;
+    }
+    els.serverUrlInput.value = parsed.url;
+    els.settingsStatus.textContent = "Testing " + parsed.url + " ...";
+    let good = (await testServer(parsed.url)) ? parsed.url : null;
+    if (!good && parsed.alt) {
+      els.settingsStatus.textContent = "Testing " + parsed.alt + " ...";
+      if (await testServer(parsed.alt)) good = parsed.alt;
+    }
+    if (!good) {
+      els.settingsStatus.textContent = "✕ Could not reach the computer in the QR code. Check that the phone is on the same WiFi. Nothing was saved.";
+      return false;
+    }
+    els.serverUrlInput.value = good;
+    setServerUrl(good);
+    els.settingsStatus.textContent = "✓ Connected to " + good + " and saved.";
+    setTimeout(() => els.settingsPanel.classList.add("hidden"), 1200);
+    await renderCurrentScreen();
+    return true;
+  }
+
+  async function scanQr() {
+    els.settingsPanel.classList.remove("hidden");
+    // TV uses manual entry only (the buttons are hidden there by styles.css; this guards any other caller).
+    if (document.body.classList.contains("tv-mode")) {
+      els.settingsStatus.textContent = "On a TV, type the address shown on the computer.";
+      return;
+    }
+    if (!QrScan) {
+      els.settingsStatus.textContent = "Scanning is not available here. Type the address shown on the computer instead.";
+      return;
+    }
+    try {
+      const r = await QrScan.scan();
+      if (r.noCamera) {
+        els.settingsStatus.textContent = "This device has no camera. Type the address shown on the computer instead.";
+      } else if (r.permissionDenied) {
+        els.settingsStatus.textContent = "Camera permission was not given, so the QR code cannot be read. You can type the address instead.";
+      } else if (r.cancelled) {
+        els.settingsStatus.textContent = "";
+      } else {
+        await connectFromQr(r.text);
+      }
+    } catch (e) {
+      els.settingsStatus.textContent = "✕ Scanning failed: " + (e && e.message ? e.message : e);
+    }
+  }
+
+  els.scanQrBtn.addEventListener("click", () => { els.settingsStatus.textContent = ""; scanQr(); });
+  els.noServerScanQrBtn.addEventListener("click", () => { els.serverUrlInput.value = getServerUrl(); els.settingsStatus.textContent = ""; scanQr(); });
+  if (QrScan) {
+    // A pixkul://connect link from the phone's camera app: while the app is open, and the one that started it.
+    QrScan.addListener("pixkulLink", (ev) => { if (ev && ev.link) QrScan.takePendingLink().then(() => connectFromQr(ev.link)); });
+    QrScan.takePendingLink().then((r) => { if (r && r.link) connectFromQr(r.link); }).catch(() => {});
+  }
+  window.PixKulQr = { parsePixkulQr, isLocalAddress }; // for checks in WebView DevTools / tests
+
   els.saveSettingsBtn.addEventListener("click", async () => {
     const url = els.serverUrlInput.value.trim();
     if (!url) {
@@ -717,7 +828,8 @@
   // pops up after the user has left that photo.
   window.openOriginalMedia = function (fileId, isVideo, onNote) {
     const note = onNote || (() => {});
-    const url = window.PixKulAPI.mediaUrl(fileId);
+    // always the original file, even when an enhanced version is shown.
+    const url = window.PixKulAPI.originalMediaUrl(fileId);
     const launch = async () => {
       note("");
       if (PhotoAccess && PhotoAccess.openExternal) {

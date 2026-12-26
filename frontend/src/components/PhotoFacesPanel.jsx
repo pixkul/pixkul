@@ -133,6 +133,8 @@ export default function PhotoFacesPanel({ fileId, onClose, onFacesChanged, onVie
                   {f.person_name || "Unnamed"}
                 </div>
                 {f.hidden_angles > 0 && <div className="fs-angles">+{f.hidden_angles} angles</div>}
+                {/* marked blurry by the face quality score */}
+                {f.blur_state === 1 && <div className="fs-angles" title="Marked blurry">Blurry</div>}
               </div>
             ))}
           </div>

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { fetchPersonFaces, setPrimaryFace, clearFace, deleteFace, reassignFace, fetchSearchSuggestions } from "../api";
+import { fetchPersonFaces, setPrimaryFace, clearFace, deleteFace, reassignFace, fetchSearchSuggestions,
+  fetchFeatureFlags, fetchPersonFacesPage, startOptimize, undoOptimizePerson } from "../api";
 
 const PAGE_SIZE = 60;
 
@@ -13,6 +14,12 @@ export default function PersonFacesModal({ person, onClose, onChanged }) {
   // of faces, which previously meant hundreds of simultaneous image
   // requests the moment this modal opened.
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  // paged mode (Optimize faces switch on): one page from the server at a time.
+  const [paged, setPaged] = useState(null); // null = switch not read yet
+  const [view, setView] = useState("best");
+  const [pageNo, setPageNo] = useState(1);
+  const [pageInfo, setPageInfo] = useState({ total: 0, representatives: 0, optimized_at: null });
+  const [optimizeMsg, setOptimizeMsg] = useState(null);
 
   // "This isn't [Name]" -- only ONE face's search box is ever open at a
   // time (reassignOpenFor holds that one face_id), with suggestions
@@ -24,7 +31,18 @@ export default function PersonFacesModal({ person, onClose, onChanged }) {
   const [reassignSuggestions, setReassignSuggestions] = useState([]);
   const reassignDebounceRef = useRef(null);
 
-  const load = () =>
+  // paged load (page 1 replaces, later pages are added).
+  const loadPage = (p = 1, v = view) =>
+    fetchPersonFacesPage(person.id, { page: p, pageSize: PAGE_SIZE, view: v })
+      .then((d) => {
+        setFaces((prev) => (p === 1 ? d.items : [...prev, ...d.items]));
+        setPageNo(p);
+        setPageInfo({ total: d.total, representatives: d.representatives, optimized_at: d.optimized_at });
+        if (d.representative_face_id) setPrimaryFaceId(d.representative_face_id);
+      })
+      .catch((e) => setError(e.message));
+
+  const load = () => (paged ? loadPage(1) :
     fetchPersonFaces(person.id)
       .then((data) => {
         setFaces(data);
@@ -32,12 +50,40 @@ export default function PersonFacesModal({ person, onClose, onChanged }) {
           setPrimaryFaceId(data[0].representative_face_id);
         }
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => setError(e.message))); // closes the paged / full-list choice
 
   useEffect(() => {
+    fetchFeatureFlags()
+      .then((f) => setPaged(!!(f && f.optimize_faces && f.optimize_faces.enabled)))
+      .catch(() => setPaged(false));
+  }, []);
+
+  useEffect(() => {
+    if (paged === null) return; // wait for the switch
     setVisibleCount(PAGE_SIZE);
+    setPageNo(1);
     load();
-  }, [person.id]);
+  }, [person.id, paged]);
+
+  // optimize or undo this one person.
+  const handleOptimize = async (undo) => {
+    setBusy(true);
+    setOptimizeMsg(null);
+    try {
+      if (undo) {
+        await undoOptimizePerson(person.id);
+        setOptimizeMsg("Optimize undone for " + person.name + ".");
+      } else {
+        const r = await startOptimize("optimize", { dryRun: false, personId: person.id });
+        setOptimizeMsg(r.status === "blocked" ? r.reason : "Optimizing " + person.name + " in the background.");
+      }
+      setTimeout(() => loadPage(1), 1500);
+    } catch (e) {
+      setOptimizeMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSetPrimary = async (faceId) => {
     setBusy(true);
@@ -114,13 +160,33 @@ export default function PersonFacesModal({ person, onClose, onChanged }) {
     }
   };
 
-  const visibleFaces = faces.slice(0, visibleCount);
-  const remaining = faces.length - visibleFaces.length;
+  // in paged mode every loaded face is shown and "remaining" counts what the server still has.
+  const visibleFaces = paged ? faces : faces.slice(0, visibleCount);
+  const remaining = paged ? Math.max(0, pageInfo.total - faces.length) : faces.length - visibleFaces.length;
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        <h3>All faces for {person.name} ({faces.length})</h3>
+        <h3>All faces for {person.name} ({(paged ? pageInfo.total : faces.length).toLocaleString()})</h3>
+        {/* Best faces / All faces and the optimize buttons (Optimize faces switch on) */}
+        {paged && (
+          <div className="fd-optimize-bar" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+            <button className={view === "best" ? "active" : ""} disabled={busy}
+              onClick={() => { setView("best"); loadPage(1, "best"); }}>Best faces</button>
+            <button className={view === "all" ? "active" : ""} disabled={busy}
+              onClick={() => { setView("all"); loadPage(1, "all"); }}>All faces</button>
+            {pageInfo.optimized_at ? (
+              <>
+                <span className="modal-subtitle">Optimized {pageInfo.optimized_at.slice(0, 10)}, {pageInfo.representatives} best faces</span>
+                <button disabled={busy} onClick={() => handleOptimize(false)}>Rebuild</button>
+                <button disabled={busy} onClick={() => handleOptimize(true)}>Undo optimize</button>
+              </>
+            ) : (
+              <button disabled={busy} onClick={() => handleOptimize(false)}>Optimize this person</button>
+            )}
+            {optimizeMsg && <span className="modal-subtitle">{optimizeMsg}</span>}
+          </div>
+        )}
         <p className="modal-subtitle">
           Set any face as the primary thumbnail. Clearing or deleting a face only removes
           this person's tag from that one photo — the photo itself always stays in the gallery.
@@ -132,7 +198,7 @@ export default function PersonFacesModal({ person, onClose, onChanged }) {
             <div key={f.face_id} className={`face-drilldown-item ${f.face_id === primaryFaceId ? "is-primary" : ""}`}>
               <img src={`/api/faces/${f.face_id}/crop`} alt="" loading="lazy" />
               <div className="face-drilldown-meta">{f.true_datetime || "unknown date"}</div>
-              <div className="face-drilldown-meta">{f.file_type}</div>
+              <div className="face-drilldown-meta">{f.file_type}{f.slimmed ? " · slimmed" : ""}{/* */}</div>
 
               {f.face_id === primaryFaceId ? (
                 <div className="primary-badge">★ Primary</div>
@@ -191,7 +257,7 @@ export default function PersonFacesModal({ person, onClose, onChanged }) {
           <button
             className="modal-close-btn"
             style={{ marginRight: 10 }}
-            onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+            onClick={() => (paged ? loadPage(pageNo + 1) : setVisibleCount((c) => c + PAGE_SIZE))}
           >
             Load {Math.min(remaining, PAGE_SIZE)} more ({remaining} remaining)
           </button>

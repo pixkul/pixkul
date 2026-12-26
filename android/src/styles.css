@@ -508,6 +508,33 @@ button:disabled { opacity: 0.5; cursor: default; }
 .places-pin-dot { width: 14px; height: 14px; border-radius: 50%; }
 .places-pin-precise { background: #4da3ff; border: 2px solid #dff; box-shadow: 0 0 0 1px rgba(0,0,0,0.4); }
 .places-pin-approx { background: transparent; border: 2px dashed #999; }
+/* typed places by colour (city magenta, country centre orange), group badge, country bubbles and list,
+   "Did you mean" chips. .places-pin-approx (country centre) is orange now instead of a grey outline. */
+.places-pin-approx { background: rgba(240, 173, 78, 0.8); border: 2px dashed #fff; box-shadow: 0 0 0 1px rgba(0,0,0,0.4); }
+.places-pin-city { background: #d6127e; border: 2px solid #fde; box-shadow: 0 0 0 1px rgba(0,0,0,0.4); }
+.places-pin-group { width: 22px; height: 22px; border-width: 3px; border-style: solid; border-color: #13242e; color: #fff; font: 700 11px/16px sans-serif; text-align: center; text-shadow: 0 0 2px #000; }
+/* circles that split when tapped (number = photos; colour = the place needing most attention inside). */
+.places-cluster { box-sizing: border-box; border-radius: 50%; border: 3px solid rgba(255,255,255,0.9); color: #fff; font: 700 13px sans-serif; display: flex; align-items: center; justify-content: center; text-shadow: 0 0 2px #000; box-shadow: 0 0 0 1px rgba(0,0,0,0.4), 0 0 0 7px rgba(0,0,0,0.12); }
+.places-cluster-gps { background: rgba(77, 163, 255, 0.92); }
+.places-cluster-city { background: rgba(214, 18, 126, 0.92); }
+.places-cluster-country { background: rgba(240, 173, 78, 0.95); }
+.places-country-bubble { border-radius: 50%; background: rgba(77, 163, 255, 0.85); border: 2px solid #fff; color: #fff; font: 700 12px sans-serif; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); }
+.places-country-popup { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
+.places-count-link, .places-zoom-link, .places-country-name { background: none; border: none; padding: 6px 0; font: inherit; text-align: left; min-height: 36px; }
+.places-count-link { color: #4da3ff; font-weight: 700; text-decoration: underline; }
+.places-zoom-link { color: #888; text-decoration: underline; }
+.places-country-name { color: inherit; }
+.places-country-toggle { margin: 4px 12px; background: #222; color: #ddd; border: 1px solid #444; border-radius: 14px; padding: 6px 14px; }
+.places-country-list { margin: 0 12px 6px; max-height: 30vh; overflow-y: auto; font-size: 14px; }
+.places-country-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; border-bottom: 1px solid #2a2a2a; }
+.places-country-places { color: #999; font-size: 12px; }
+.places-sheet-places { margin-top: 6px; font-size: 12px; color: #ccc; display: flex; flex-direction: column; gap: 3px; }
+.places-sheet-place { display: flex; align-items: center; gap: 6px; }
+.places-sheet-place .places-pin-dot { width: 10px; height: 10px; flex: none; }
+.place-suggestions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 13px; }
+.place-suggestions:empty { display: none; }
+.place-suggestions-label { color: #999; }
+.place-suggestion-chip { border: 1px solid #d6127e; background: transparent; color: #eee; border-radius: 14px; padding: 6px 12px; font-size: 13px; }
 .places-sheet-thumb-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .places-list { flex: 1; }
 .places-row-checkbox { display: none; margin-top: 4px; }
@@ -795,3 +822,42 @@ body.tv-mode .upload-status-line { display: none; }
 
 .upload-bar.upload-bar-split { position: static; border-bottom: none; padding-bottom: 0; }
 .upload-bar.upload-bar-split button { width: auto; }
+
+/* TV enters the server address by hand; Scan QR code is for phones only. */
+.tv-mode #scanQrBtn,
+.tv-mode #noServerScanQrBtn { display: none; }
+
+/* layered tiles and the enhanced-versions bar in the viewer */
+.gallery-thumb-layered { box-shadow: 3px -3px 0 -1px #6b7380, 6px -6px 0 -2px #464c57; overflow: visible; }
+.gallery-layers-badge { position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.72); color: #fff; border-radius: 10px;
+  padding: 1px 6px; font-size: 11px; font-weight: 600; pointer-events: none; z-index: 2; }
+.lb-layer-host { position: relative; }
+.lb-layer-tag { position: absolute; top: 8px; background: rgba(0,0,0,.72); color: #fff; padding: 2px 8px; border-radius: 4px;
+  font-size: 12px; font-weight: 600; pointer-events: none; z-index: 2; }
+.lb-tag-left { left: 8px; } .lb-tag-right { right: 8px; }
+.lb-tag-enh { background: rgba(63,185,80,.9); color: #06210d; }
+.lb-compare { position: relative; touch-action: none; user-select: none; max-width: 100%; max-height: 100%; }
+.lb-compare img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; }
+.lb-compare-top { position: absolute; inset: 0; overflow: hidden; }
+.lb-compare-top img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.lb-compare-bar { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; transform: translateX(-1px); }
+.lb-compare-knob { position: absolute; top: 50%; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%;
+  background: #fff; color: #111; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+.lb-layer-bar { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 12px 0; }
+.lb-layer-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.lb-layer-pos { color: #ddd; font-size: 13px; min-width: 44px; text-align: center; }
+.lb-seg { display: inline-flex; border: 1px solid #555; border-radius: 6px; overflow: hidden; }
+.lb-seg button { border: 0; border-radius: 0; }
+.lb-seg button.on { background: #4a9eff; color: #04203f; }
+
+/* 🛠 tools button, rotate compass and short method chips in the viewer's version bar. */
+.lb-tools-btn { font-size: 18px; padding: 4px 12px; }
+.lb-tools-btn.on { background: #4a9eff; color: #04203f; }
+.lb-seg .lb-chip { min-width: 34px; font-weight: 600; }
+.lb-compass { position: relative; display: inline-block; width: 46px; height: 46px; border-radius: 50%; border: 2px solid #8aa;
+  background: #20252d; touch-action: none; user-select: none; flex: none; }
+.lb-compass.off { opacity: .4; }
+.lb-compass-n { position: absolute; top: 1px; left: 50%; transform: translateX(-50%); font-size: 8px; color: #8aa; }
+.lb-compass-needle { position: absolute; left: 50%; top: 5px; width: 3px; height: 18px; margin-left: -1.5px; background: #ff7a59;
+  border-radius: 2px; transform-origin: 50% 16px; transition: transform .15s ease-out; }
+.lb-compass-deg { position: absolute; bottom: 3px; left: 0; right: 0; text-align: center; font-size: 9px; color: #dde; }

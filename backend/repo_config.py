@@ -382,6 +382,47 @@ FEATURE_FLAGS = {
         "label": "Automatic upload from the Android app",
         "default": False,
     },
+    # Face quality and blur finder, each off until switched on in Configuration (1.03 behaviour when off).
+    "face_quality": {
+        "label": "Face quality: sharpest face shown, best face on person cards, Blurry faces review",
+        "default": False,
+    },
+    "sharp_video_frames": {
+        "label": "Sharp video frames: use the sharpest of the next few frames when reading videos",
+        "default": False,
+    },
+    "blurry_faces_ungrouped": {
+        "label": "Keep blurry faces out of automatic grouping and name matching",
+        "default": False,
+    },
+    "blur_finder": {
+        "label": "Blur finder: Sharpen (new copy) in the photo viewer",
+        "default": False,
+    },
+    # Off until switched on in Configuration.
+    "optimize_faces": {
+        "label": "Optimize faces for people with many faces",
+        "default": False,
+    },
+    "slim_extra_faces": {
+        "label": "Free disk space: slim the extra faces of optimized people",
+        "default": False,
+    },
+    # AI motion deblur (local NAFNet model, downloaded once from Configuration); off by default.
+    "ai_deblur": {
+        "label": "AI deblur: remove motion blur with a local AI model (downloads about 92 MB once)",
+        "default": False,
+    },
+    # QR code on the desktop for the phone app (on by default).
+    "phone_qr_code": {
+        "label": "QR code for the phone app",
+        "default": True,
+    },
+    # The computer's IP address in the Gallery banner and beside the QR code (off by default; a TV needs it).
+    "show_ip_address": {
+        "label": "Show IP address",
+        "default": False,
+    },
 }
 
 

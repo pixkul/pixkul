@@ -165,8 +165,9 @@ def save_face_crop(frame_bgr, bbox, face_id: int, padding_ratio=0.3, size=200):
 def regenerate_face_crop(face_id: int):
     with get_conn() as conn:
         # Frame_index = the frame a video face was found on (crop cut from that frame).
+        # file_id too, to find the photo's newest turned version.
         row = conn.execute("""
-            SELECT f.id, f.bbox, f.frame_index, fl.current_path, fl.file_type
+            SELECT f.id, f.file_id, f.bbox, f.frame_index, fl.current_path, fl.file_type
             FROM faces f JOIN files fl ON fl.id = f.file_id
             WHERE f.id = ?
         """, (face_id,)).fetchone()
@@ -180,7 +181,8 @@ def regenerate_face_crop(face_id: int):
         return False
 
     if row["file_type"] == "image":
-        frame = load_image_bgr(row["current_path"])
+        # From the newest kept version when it is turned (upright crop); box mapped onto it.
+        frame, stored_bbox = _image_crop_frame(row["file_id"], row["current_path"], stored_bbox)
     elif row["file_type"] == "video" and row["frame_index"] is not None:
         frame = _read_video_frame_at(row["current_path"], row["frame_index"])  # The face's own frame
     elif row["file_type"] == "video":
@@ -192,6 +194,101 @@ def regenerate_face_crop(face_id: int):
         return False
 
     return save_face_crop(frame, stored_bbox, face_id)
+
+
+def _image_crop_frame(file_id, current_path, bbox, frame=None, source=False):
+    """(picture, box on it) for a photo's face crop. The newest kept version is used when it is turned
+    (layers.crop_source), with the stored box (original's coordinates) mapped onto it; else the original.
+    Pass frame (and source=the crop_source result) to reuse one decoded picture for several faces."""
+    import layers
+    src = layers.crop_source(file_id) if source is False else source
+    if frame is None:
+        frame = load_image_bgr(src[0] if src else current_path)
+    if frame is None or not src:
+        return frame, bbox
+    h, w = frame.shape[:2]
+    ow, oh = (h, w) if src[1] in (90, 270) else (w, h)  # the original's upright size
+    return frame, [int(round(v)) for v in layers.box_to_version(bbox, src[1], ow, oh)]
+
+
+def recut_face_crops_for_file(file_id: int):
+    """Re-cut every face crop of one photo from its current crop source (one decode)."""
+    import layers
+    with get_conn() as conn:
+        f = conn.execute("SELECT current_path, file_type FROM files WHERE id = ?", (file_id,)).fetchone()
+        rows = conn.execute("SELECT id, bbox FROM faces WHERE file_id = ?", (file_id,)).fetchall()
+    if not f or f["file_type"] != "image" or not rows:
+        return 0
+    src = layers.crop_source(file_id)
+    frame = load_image_bgr(src[0] if src else f["current_path"])
+    if frame is None:
+        return 0
+    done = 0
+    for r in rows:
+        try:
+            box = [int(x) for x in r["bbox"].split(",")]
+        except Exception:
+            continue
+        _, vbox = _image_crop_frame(file_id, f["current_path"], box, frame=frame, source=src)
+        done += 1 if save_face_crop(frame, vbox, r["id"]) else 0
+    return done
+
+
+def scan_layer_faces(layer_id: int):
+    """
+    Faces on a kept version of a photo. Only genuinely new faces are added, to the same files row, so the
+    whole tile shares them; boxes are stored in the original's coordinates and source_layer_id names the
+    version. Existing faces, names and persons are never touched. Returns the number of faces added.
+    """
+    import layers
+    with get_conn() as conn:
+        lr = conn.execute("SELECT * FROM file_layers WHERE id = ?", (layer_id,)).fetchone()
+        row = conn.execute("SELECT * FROM files WHERE id = ?", (lr["file_id"],)).fetchone() if lr else None
+    if not lr or lr["status"] != "kept" or not row or row["file_type"] != "image":
+        return 0
+    path = layers.layer_image_path(layer_id)
+    if not path:
+        return 0
+    from repo_config import get_face_detection_size
+    detections = detect_faces_in_image(path, det_size=get_face_detection_size())
+    if not detections:
+        log_file("faces", path, "OK", "layer scan: 0 detections")
+        return 0
+    vh, vw = detections[0][1].shape[:2]
+    rotation = int(lr["rotation"] or 0)
+    with get_conn() as conn:
+        existing = []
+        for e in conn.execute("SELECT bbox FROM faces WHERE file_id = ?", (row["id"],)).fetchall():
+            try:
+                existing.append([float(x) for x in e["bbox"].split(",")])
+            except Exception:
+                continue
+    from deleted_faces import was_previously_deleted
+    from face_quality import face_columns, flag as quality_flag, get_thresholds
+    blur_threshold = get_thresholds()["face"] if quality_flag("face_quality") else None
+    added = 0
+    with get_conn() as conn:
+        for f, frame in detections:
+            box = layers.box_to_original(f.bbox, rotation, vw, vh)
+            if any(_bbox_iou(box, eb) >= IOU_DUPLICATE_THRESHOLD for eb in existing):
+                continue  # the same face, already on the photo
+            embedding_arr = f.normed_embedding.astype(np.float32)
+            if was_previously_deleted(row["file_hash"], embedding_arr):
+                continue
+            q_sharp, q_quality, q_yaw, q_blur = face_columns(f, frame, blur_threshold, enabled=blur_threshold is not None)
+            cur = conn.execute(
+                "INSERT INTO faces (file_id, embedding, bbox, confidence, sharpness, quality, yaw, blur_state, "
+                "source_layer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["id"], embedding_arr.tobytes(), ",".join(str(int(round(x))) for x in box), float(f.det_score),
+                 q_sharp, q_quality, q_yaw, q_blur, layer_id))
+            save_face_crop(frame, f.bbox, cur.lastrowid)  # upright: cut from the version itself
+            existing.append(box)
+            added += 1
+    if added:
+        from face_clustering import cluster_faces
+        cluster_faces(file_id=row["id"])
+    log_file("faces", path, "OK", f"layer scan: {len(detections)} detection(s), {added} new face(s) added to file {row['id']}")
+    return added
 
 
 def _read_video_frame_at(path, frame_index):
@@ -260,11 +357,14 @@ def detect_faces_in_video(path, det_size=640, num_samples=None):
     fps = cap.get(cv2.CAP_PROP_FPS) or 0
     sample_indices = sample_frame_indices(total_frames, fps, num_samples)
     started, frames_read = time.monotonic(), 0
-    for idx in sample_indices:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
-        ret, frame = cap.read()
-        if not ret or frame is None:
-            continue
+    # "Sharp video frames" switch -> each sampled frame is the sharpest of a few neighbours.
+    from face_quality import flag, pick_sharp_frames
+    sharp = flag("sharp_video_frames")
+    if sharp:
+        frames_iter = pick_sharp_frames(cap, sample_indices, total_frames)
+    else:
+        frames_iter = _plain_frames(cap, sample_indices)
+    for idx, frame in frames_iter:
         frames_read += 1
         try:
             faces = get_face_app(det_size).get(frame)
@@ -276,8 +376,19 @@ def detect_faces_in_video(path, det_size=640, num_samples=None):
     if frames_read:
         # Measured on this computer, shown as the time hint in Configuration.
         record_seconds_per_frame((time.monotonic() - started) / frames_read)
-        print(f"  [video-faces] frames {frames_read} of {len(sample_indices)} read, {len(results)} face(s): {Path(path).name}")
+        print(f"  [video-faces] frames {frames_read} of {len(sample_indices)} read"
+              f"{' (sharp frames)' if sharp else ''}, {len(results)} face(s): {Path(path).name}")
     return results
+
+
+def _plain_frames(cap, sample_indices):
+    """The 1.03 frame reading, unchanged (one frame at each sampled index), as a generator."""
+    for idx in sample_indices:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            continue
+        yield int(idx), frame
 
 
 def _bbox_iou(bbox1, bbox2):
@@ -396,6 +507,9 @@ def regenerate_faces_for_file(file_id: int, include_previously_deleted: bool = F
     else:
         detections = []
 
+    # The Face quality switch is read once per file, not once per face.
+    from face_quality import face_columns, flag as quality_flag, get_thresholds
+    blur_threshold = get_thresholds()["face"] if quality_flag("face_quality") else None
     added = 0
     new_ids = []  # Returned through regenerate_faces_for_file.last_new_ids for the video re-scan undo
     with get_conn() as conn:
@@ -411,9 +525,13 @@ def regenerate_faces_for_file(file_id: int, include_previously_deleted: bool = F
 
             embedding = embedding_arr.tobytes()
             bbox_str = ",".join(str(int(x)) for x in f.bbox)
+            # Quality columns (all None while the Face quality switch is off -> 1.03 rows).
+            q_sharp, q_quality, q_yaw, q_blur = face_columns(f, frame, blur_threshold, enabled=blur_threshold is not None)
             cur = conn.execute(
-                "INSERT INTO faces (file_id, embedding, bbox, confidence, frame_index) VALUES (?, ?, ?, ?, ?)",
-                (row["id"], embedding, bbox_str, float(f.det_score), frame_idx)  # Frame_index
+                "INSERT INTO faces (file_id, embedding, bbox, confidence, frame_index, "
+                "sharpness, quality, yaw, blur_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["id"], embedding, bbox_str, float(f.det_score), frame_idx,  # Frame_index
+                 q_sharp, q_quality, q_yaw, q_blur)
             )
             face_id = cur.lastrowid
             save_face_crop(frame, f.bbox, face_id)
@@ -458,6 +576,9 @@ def detect_and_store_faces_for_row(row, det_size=640):
 
     from deleted_faces import was_previously_deleted
 
+    # The Face quality switch is read once per file, not once per face.
+    from face_quality import face_columns, flag as quality_flag, get_thresholds
+    blur_threshold = get_thresholds()["face"] if quality_flag("face_quality") else None
     stored = 0
     with get_conn() as conn:
         for f, frame, frame_idx in detections:
@@ -468,9 +589,13 @@ def detect_and_store_faces_for_row(row, det_size=640):
                 continue
             embedding = embedding_arr.tobytes()
             bbox = ",".join(str(int(x)) for x in f.bbox)
+            # Quality columns (all None while the Face quality switch is off -> 1.03 rows).
+            q_sharp, q_quality, q_yaw, q_blur = face_columns(f, frame, blur_threshold, enabled=blur_threshold is not None)
             cur = conn.execute(
-                "INSERT INTO faces (file_id, embedding, bbox, confidence, frame_index) VALUES (?, ?, ?, ?, ?)",
-                (row["id"], embedding, bbox, float(f.det_score), frame_idx)  # Frame_index
+                "INSERT INTO faces (file_id, embedding, bbox, confidence, frame_index, "
+                "sharpness, quality, yaw, blur_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["id"], embedding, bbox, float(f.det_score), frame_idx,  # Frame_index
+                 q_sharp, q_quality, q_yaw, q_blur)
             )
             face_id = cur.lastrowid
             save_face_crop(frame, f.bbox, face_id)

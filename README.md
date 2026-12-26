@@ -7,17 +7,23 @@ no cloud, no account, no subscription.
 
 - **Free and open source** under the GNU Affero General Public License v3.0
   (see [LICENSE](LICENSE)). There is no paid tier.
-- **Runs on** Windows 10/11 and macOS, with an Android companion app
+- **Runs on** Windows 10/11, macOS and Linux, with an Android companion app
   (source in [android/](android/)) that talks to your own PixKul computer
   over your home network.
 - **Website:** https://pixkul.com
 - **Documentation:** https://pixkul.com/docs/
-- **Downloads:** ready-made installers (Windows, Mac) and the Android APK are
-  on the [Releases](../../releases) page and on pixkul.com.
+- **Downloads:** ready-made installers (Windows, Mac), the Linux kit and the
+  Android APK are on the [Releases](../../releases) page and on pixkul.com.
+- **What's new in 1.06:** sharpen and AI deblur with versions kept under one
+  tile, photo rotation, a smarter map with country totals, a clearer family
+  tree (one line per family), Blurry faces review and Optimize faces,
+  connecting the phone app with a QR code, and Linux. Video:
+  https://youtu.be/TAxCjeVpdxg
 - **Build it yourself:** see [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md)
-  (desktop), [installers/](installers/) (Windows and Mac installers) and
+  (desktop), [installers/](installers/) (Windows, Mac and Linux installers) and
   [android/BUILD_INSTRUCTIONS.md](android/BUILD_INSTRUCTIONS.md) (Android).
 - **Feedback:** feedback@pixkul.com
+- PixKul is developed with the help of AI coding tools.
 
 ### Face recognition models
 
@@ -27,6 +33,14 @@ insightface library downloads it automatically the first time PixKul looks
 for faces (into `~/.insightface/models`). The models are provided by
 InsightFace under InsightFace's own terms, which are separate from PixKul's
 licence; please read them before use.
+
+### AI deblur model
+
+AI deblur (a Configuration switch, off by default) uses the NAFNet deblurring
+model from OpenCV's model collection on Hugging Face. It is not part of this
+repository: PixKul downloads it once, the first time AI deblur is used, and
+checks its size and SHA-256 before using it. It then runs on your own computer;
+no photo is uploaded. The model is provided under its own terms.
 
 ## Run from source
 
@@ -77,7 +91,7 @@ This populates `backend/static/` with the built React app.
 ```bash
 python -c "
 import importlib
-mods = ['exiftool','PIL','pillow_heif','imagehash','dateutil','fastapi','uvicorn','watchdog','apscheduler','insightface','onnxruntime','cv2','sklearn','numpy','reverse_geocoder','moviepy']
+mods = ['exiftool','PIL','pillow_heif','imagehash','dateutil','fastapi','uvicorn','watchdog','apscheduler','insightface','onnxruntime','cv2','sklearn','numpy','reverse_geocoder','moviepy','segno']
 for m in mods:
     try:
         importlib.import_module(m); print('OK   ', m)
@@ -154,7 +168,7 @@ PixKul/
 
 ## Documentation
 
-See the full project reference document for architecture details, the complete file-by-file source reference, feature guide, troubleshooting, and known-issues history.
+User guide, mobile guide, architecture and developer guide: https://pixkul.com/docs/
 
 ## Licence
 
